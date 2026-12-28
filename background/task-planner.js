@@ -166,8 +166,48 @@ export class TaskPlanner {
         expectedUrl: "mail.google.com"
       });
 
-      const wantsMail = /\b(mail|email|send|compose|write|message|reply)\b/i.test(rawGoal);
-      if (wantsMail) {
+      const isReply = /\b(reply|respond)\b/i.test(rawGoal) && !/\bcompose\b/i.test(rawGoal);
+      const wantsMail = /\b(mail|email|send|compose|write|message|reply|respond)\b/i.test(rawGoal);
+
+      if (isReply) {
+        const wantsSent = /\bsent\b/i.test(rawGoal);
+        const isThreadOpen = /#(?:inbox|sent|all|starred|drafts|search|label)\/[a-zA-Z0-9_-]{10,}/i.test(currentHref);
+
+        milestones.push({
+          id: milestoneId++,
+          title: wantsSent ? "Open Target Thread in Sent" : "Open Target Email Thread",
+          description: wantsSent
+            ? 'Click "Sent" in the left sidebar (if not already viewing Sent), then open the matching email thread — do NOT click Compose'
+            : "Locate and click the matching email thread to open it — do NOT click Compose",
+          type: "gmail_open_thread",
+          wantsSent,
+          status: isThreadOpen ? "completed" : "pending"
+        });
+
+        milestones.push({
+          id: milestoneId++,
+          title: "Click Reply / Reply All",
+          description: 'Inside the opened email thread, click "Reply" or "Reply all" to open the reply box',
+          type: "gmail_reply_open",
+          status: "pending"
+        });
+
+        milestones.push({
+          id: milestoneId++,
+          title: "Draft & Type Reply Body",
+          description: "Write a clean, polite, properly formatted reply inside the reply message body box",
+          type: "gmail_body",
+          status: "pending"
+        });
+
+        milestones.push({
+          id: milestoneId++,
+          title: "Confirm & Complete Reply",
+          description: "Verify the reply recipient and drafted body before sending or finishing",
+          type: "verify",
+          status: "pending"
+        });
+      } else if (wantsMail) {
         milestones.push({
           id: milestoneId++,
           title: "Open Compose Dialog",
@@ -787,6 +827,19 @@ export class TaskPlanner {
           return /\bcomment\b/.test(label) && !label.includes('add a comment');
         });
         if (typedComment && submittedComment) {
+          m.status = 'completed';
+        }
+      } else if (m.type === 'gmail_open_thread') {
+        const isThreadOpen = /#(?:inbox|sent|all|starred|drafts|search|label)\/[a-zA-Z0-9_-]{10,}/i.test(currentHref);
+        const clickedSent = history.some(h => h.action === 'click' && /\bsent\b/i.test(`${h.targetLabel || ''} ${h.thought || ''}`));
+        if (isThreadOpen && (!m.wantsSent || currentHref.includes('#sent/') || clickedSent)) {
+          m.status = 'completed';
+        }
+      } else if (m.type === 'gmail_reply_open') {
+        const clickedReply = history.some(h =>
+          h.action === 'click' && /\breply\b/i.test(`${h.targetLabel || ''} ${h.thought || ''}`)
+        );
+        if (clickedReply) {
           m.status = 'completed';
         }
       } else if (m.type === 'gmail_compose') {

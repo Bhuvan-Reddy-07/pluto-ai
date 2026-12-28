@@ -477,6 +477,31 @@ async function run() {
     assert(afterOneTo.plan.find(m => m.type === 'gmail_recipient')?.status !== 'completed', 'gmail_recipient stays incomplete when only 1 of 2 To recipients entered');
     assert(afterOneTo.plan.find(m => m.type === 'gmail_cc')?.status !== 'completed', 'gmail_cc stays incomplete until CC token entered');
 
+    // --- 9d. Gmail REPLY goal uses open_thread -> reply_open -> body (NOT Compose!) ---
+    const replyGoal = 'can u reply to the gmail which have recnelty sent to bhuvan and chandra as context is reply check for sent one';
+    const replyPlan = TaskPlanner.decomposeGoal(replyGoal, 'https://mail.google.com/mail/u/0/#sent');
+    assert(!replyPlan.some(m => m.type === 'gmail_compose'), 'Gmail reply goal does NOT plan Open Compose Dialog');
+    assert(replyPlan.some(m => m.type === 'gmail_open_thread' && m.wantsSent === true), 'Gmail reply goal plans opening thread in Sent');
+    assert(replyPlan.some(m => m.type === 'gmail_reply_open'), 'Gmail reply goal plans clicking Reply / Reply all');
+
+    const replyAfterThread = TaskPlanner.updateMilestoneProgress(
+      replyPlan,
+      'https://mail.google.com/mail/u/0/#sent/KtbxLxgBwfpVNzBBdRxRKnrVmQfpDMtVLq',
+      [{ step: 1, action: 'click', target_tag: '12', targetLabel: 'To: Chandra completed', url: 'https://mail.google.com/mail/u/0/#sent' }]
+    );
+    assert(replyAfterThread.plan.find(m => m.type === 'gmail_open_thread')?.status === 'completed', 'gmail_open_thread completes on #sent/<threadId>');
+    assert(replyAfterThread.plan.find(m => m.type === 'gmail_reply_open')?.status !== 'completed', 'gmail_reply_open stays incomplete until Reply clicked');
+
+    const replyAfterClick = TaskPlanner.updateMilestoneProgress(
+      replyAfterThread.plan,
+      'https://mail.google.com/mail/u/0/#sent/KtbxLxgBwfpVNzBBdRxRKnrVmQfpDMtVLq',
+      [
+        { step: 1, action: 'click', target_tag: '12', targetLabel: 'To: Chandra completed', url: 'https://mail.google.com/mail/u/0/#sent' },
+        { step: 2, action: 'click', target_tag: '20', targetLabel: 'Reply all', url: 'https://mail.google.com/mail/u/0/#sent/KtbxLxgBwfpVNzBBdRxRKnrVmQfpDMtVLq' }
+      ]
+    );
+    assert(replyAfterClick.plan.find(m => m.type === 'gmail_reply_open')?.status === 'completed', 'gmail_reply_open completes after clicking Reply all');
+
     // --- 8. Non-navigation goal on chrome://extensions fails immediately on Step 1 (no pointless retry) ---
     mock.addTab({ id: 304, windowId: 1, url: 'chrome://extensions/', title: 'Extensions', active: true });
     const engineRestricted = new AgentEngine();
