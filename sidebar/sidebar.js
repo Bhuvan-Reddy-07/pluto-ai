@@ -502,7 +502,18 @@
           action: 'RUN_LIVE_PII_SCAN',
           payload: { mode: selectedRedactionMode }
         });
-        if (res?.preview) {
+        if (res?.status === 'error' || res?.error) {
+          if (elements.detectedPiiBadge) {
+            elements.detectedPiiBadge.textContent = res.restricted ? 'Restricted' : 'Error';
+          }
+          if (elements.detectedPiiList) {
+            elements.detectedPiiList.innerHTML = '';
+            const warnDiv = document.createElement('div');
+            warnDiv.style.cssText = 'padding:10px 12px;border-radius:8px;border:1px solid rgba(245,158,11,0.45);background:rgba(245,158,11,0.12);color:#fbbf24;font-size:12px;line-height:1.45;';
+            warnDiv.textContent = `⚠️ ${res.error}`;
+            elements.detectedPiiList.appendChild(warnDiv);
+          }
+        } else if (res?.preview) {
           currentPreviewState = res.preview;
           renderPreviewImage();
           renderDetectedPii(res.preview.piiEntities || []);

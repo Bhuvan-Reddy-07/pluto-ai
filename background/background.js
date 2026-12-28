@@ -267,6 +267,23 @@ async function handleMessageAsync(action, payload = {}, sender) {
       const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
       if (!activeTab?.id) throw new Error("No active tab found.");
 
+      const tabUrl = activeTab.url || '';
+      const isRestricted =
+        tabUrl.startsWith('chrome://') ||
+        tabUrl.startsWith('edge://') ||
+        tabUrl.startsWith('about:') ||
+        tabUrl.startsWith('chrome-extension://') ||
+        tabUrl.startsWith('https://chrome.google.com/webstore') ||
+        tabUrl.startsWith('https://chromewebstore.google.com');
+
+      if (isRestricted) {
+        return {
+          status: 'error',
+          restricted: true,
+          error: 'Cannot scan internal browser/extension pages (chrome://, chrome-extension://). Open a standard webpage, serve the demo page on http://localhost, or open it via file:// with "Allow access to file URLs" enabled.'
+        };
+      }
+
       // Ensure content scripts are injected in active tab
       await agentEngine.ensureContentScriptsInjected(activeTab.id).catch(() => {});
       await new Promise(r => setTimeout(r, 150));
@@ -274,6 +291,13 @@ async function handleMessageAsync(action, payload = {}, sender) {
       let perceptionRes = await chrome.tabs.sendMessage(activeTab.id, { action: 'RUN_LOCAL_PERCEPTION' }).catch(() => null);
       if (!perceptionRes) {
         perceptionRes = await chrome.tabs.sendMessage(activeTab.id, { action: 'DETECT_PII' }).catch(() => null);
+      }
+
+      if (!perceptionRes) {
+        return {
+          status: 'error',
+          error: 'Content scanner could not run on this tab. Refresh the webpage and try again.'
+        };
       }
 
       const perception = perceptionRes?.perception || perceptionRes;
