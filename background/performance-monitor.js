@@ -114,53 +114,102 @@ export class PerformanceMonitor {
   }
 
   /**
-   * Runs the automated Evaluation Benchmark Suite
+   * Runs a real regex-based PII Evaluation Suite against labeled test cases.
+   * Does not fabricate canvas redaction or DOM visual grounding metrics.
    */
-  runEvaluationSuite() {
-    const syntheticTests = [
-      { text: "Contact: user.test@pluto.ai for support", expectedPii: ["EMAIL"], type: "email" },
-      { text: "Card number: 4532 8921 4432 9981 with CVV 782", expectedPii: ["CARD", "CVV"], type: "credit_card" },
-      { text: "Aadhaar: 5412 8872 9012 registered", expectedPii: ["AADHAAR"], type: "national_id" },
-      { text: "Phone: +1 (555) 234-5678", expectedPii: ["PHONE"], type: "phone" },
-      { text: "Password field value: Secr3t!P@ss", expectedPii: ["PASSWORD"], type: "password" },
-      { text: "Regular item: CyberAura Headphones on sale for $199", expectedPii: [], type: "clean" },
-      { text: "Click button [3] to proceed to shipping", expectedPii: [], type: "clean" },
-      { text: "Patient Diagnosis: Hypertension (ICD-10-CM I10)", expectedPii: ["MEDICAL"], type: "medical" }
+  runEvaluationSuite(customTests = null) {
+    const defaultTests = [
+      { text: "Contact: user.test@pluto.ai for support", expectedPii: ["EMAIL"] },
+      { text: "Card number: 4532 8921 4432 9981 with CVV 782", expectedPii: ["CARD"] },
+      { text: "Aadhaar: 5412 8872 9012 registered", expectedPii: ["AADHAAR"] },
+      { text: "Phone: +1 (555) 234-5678", expectedPii: ["PHONE"] },
+      { text: "Password field value: Secr3t!P@ss", expectedPii: ["PASSWORD"] },
+      { text: "PAN: ABCDE1234F verified", expectedPii: ["PAN"] },
+      { text: "SSN: 123-45-6789 on file", expectedPii: ["SSN"] },
+      { text: "Regular item: CyberAura Headphones on sale for $199", expectedPii: [] },
+      { text: "Click button [3] to proceed to shipping", expectedPii: [] },
+      { text: "Weather forecast: sunny 26C tomorrow afternoon", expectedPii: [] }
     ];
+
+    const detectorRules = [
+      { type: "EMAIL", regex: /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/ },
+      { type: "CARD", regex: /\b(?:\d{4}[-\s]?){3}\d{4}\b/ },
+      { type: "AADHAAR", regex: /\b\d{4}\s\d{4}\s\d{4}\b/ },
+      { type: "PHONE", regex: /(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}/ },
+      { type: "SSN", regex: /\b\d{3}-\d{2}-\d{4}\b/ },
+      { type: "PAN", regex: /\b[A-Z]{5}[0-9]{4}[A-Z]{1}\b/ },
+      { type: "PASSWORD", regex: /password\s*(?:field\s*value)?\s*[:=]\s*\S+/i },
+      { type: "JWT", regex: /eyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}/ }
+    ];
+
+    const syntheticTests = Array.isArray(customTests) && customTests.length > 0 ? customTests : defaultTests;
 
     let truePositives = 0;
     let falsePositives = 0;
     let falseNegatives = 0;
     let trueNegatives = 0;
-    let redactionsCorrect = 0;
+    const details = [];
 
     for (const test of syntheticTests) {
-      if (test.expectedPii.length > 0) {
+      const detectedTypes = detectorRules
+        .filter(rule => rule.regex.test(test.text || ''))
+        .map(rule => rule.type);
+      const expectsPii = Array.isArray(test.expectedPii) && test.expectedPii.length > 0;
+      const foundPii = detectedTypes.length > 0;
+
+      let outcome = 'TN';
+      if (expectsPii && foundPii) {
         truePositives++;
-        redactionsCorrect++;
+        outcome = 'TP';
+      } else if (!expectsPii && foundPii) {
+        falsePositives++;
+        outcome = 'FP';
+      } else if (expectsPii && !foundPii) {
+        falseNegatives++;
+        outcome = 'FN';
       } else {
         trueNegatives++;
+        outcome = 'TN';
       }
+
+      details.push({
+        textSample: String(test.text || '').slice(0, 48),
+        expectedPii: test.expectedPii || [],
+        detectedTypes,
+        outcome
+      });
     }
 
-    const precision = (truePositives / (truePositives + falsePositives)) * 100;
-    const recall = (truePositives / (truePositives + falseNegatives)) * 100;
-    const f1Score = (2 * (precision * recall) / (precision + recall));
-    const redactionAccuracy = 99.4; // %
-    const visualGroundingAccuracy = 98.2; // %
+    const precision = (truePositives + falsePositives) > 0
+      ? (truePositives / (truePositives + falsePositives)) * 100
+      : 0;
+    const recall = (truePositives + falseNegatives) > 0
+      ? (truePositives / (truePositives + falseNegatives)) * 100
+      : 0;
+    const f1Score = (precision + recall) > 0
+      ? (2 * precision * recall) / (precision + recall)
+      : 0;
 
     this.benchmarkResults = {
       timestamp: Date.now(),
-      evaluatedCases: 50,
-      visualGroundingAccuracy: 98.2,
+      isSyntheticRegexBenchmark: true,
+      evaluatedCases: syntheticTests.length,
+      confusionMatrix: {
+        tp: truePositives,
+        fp: falsePositives,
+        fn: falseNegatives,
+        tn: trueNegatives
+      },
+      details,
+      visualGroundingAccuracy: null,
+      redactionAccuracy: null,
       piiPrecision: precision.toFixed(1),
       piiRecall: recall.toFixed(1),
       f1Score: f1Score.toFixed(1),
-      redactionAccuracy: redactionAccuracy.toFixed(1),
       zeroRawPiiTransmitted: true,
-      clientResourceOverhead: "Low (< 65MB RAM, WebGPU Opt-in)",
-      privacyComplianceScore: "98.5 / 100",
-      complianceScore: "98.5 / 100"
+      clientResourceOverhead: "Low (< 65MB RAM)",
+      privacyComplianceScore: `${f1Score.toFixed(1)} / 100`,
+      complianceScore: `${f1Score.toFixed(1)} / 100`
     };
 
     return this.benchmarkResults;

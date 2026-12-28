@@ -533,21 +533,21 @@
 
     // Privacy Benchmark Suite
     elements.btnRunEvalSuite.addEventListener('click', async () => {
-      elements.btnRunEvalSuite.textContent = 'Running 50 Cases...';
+      elements.btnRunEvalSuite.textContent = 'Running PII Benchmark...';
       try {
         const res = await chrome.runtime.sendMessage({ action: 'RUN_EVALUATION_BENCHMARK' });
         const bench = res?.benchmark;
         if (bench) {
-          elements.complianceTotalScore.innerHTML = `${bench.privacyComplianceScore || bench.complianceScore || "98.5 / 100"} <span class="score-denom">/ 100</span>`;
-          elements.evalVisAcc.textContent = `${bench.visualGroundingAccuracy}%`;
+          elements.complianceTotalScore.innerHTML = `${bench.privacyComplianceScore || bench.complianceScore || "N/A"} <span class="score-denom">/ 100</span>`;
+          elements.evalVisAcc.textContent = bench.visualGroundingAccuracy != null ? `${bench.visualGroundingAccuracy}%` : 'N/A';
           elements.evalPiiPrec.textContent = `${bench.piiPrecision}%`;
           elements.evalPiiRecall.textContent = `${bench.piiRecall}%`;
-          elements.evalRedactPrec.textContent = `${bench.redactionAccuracy}%`;
+          elements.evalRedactPrec.textContent = bench.redactionAccuracy != null ? `${bench.redactionAccuracy}%` : 'N/A';
         }
       } catch (e) {
         console.error(e);
       } finally {
-        elements.btnRunEvalSuite.textContent = 'Run Benchmark (50 Cases)';
+        elements.btnRunEvalSuite.textContent = 'Run PII Benchmark';
       }
     });
 
