@@ -590,7 +590,7 @@ export class TaskPlanner {
         milestones.push({
           id: milestoneId++,
           title: "Add & Fill Text Explanation Cell",
-          description: 'Click "+ Text" in the toolbar, then type a clear explanation in the new text/markdown cell',
+          description: 'Click "+ Text" in the toolbar. Once the markdown toolbar (B / I / </> / Close) is visible, the text cell editor on the LEFT is ALREADY open — immediately call action "type" with the explanation (do NOT keep clicking "Double-click (or enter) to edit")',
           type: "colab_text_cell",
           status: "pending"
         });

@@ -44,7 +44,8 @@ CRITICAL MULTI-STEP EXECUTION RULES:
 10. Output "target_tag" as the bare number string (e.g. "4", NOT "TAG_4").
 11. If the user's goal contains a privacy token such as [REDACTED_EMAIL_1], [REDACTED_PHONE_1], or [REDACTED_CARD_1], pass that EXACT token string in "value" when typing it into the corresponding field—it is restored locally on-device without leaking to the cloud.
 12. EMAIL & MESSAGE DRAFTING: Always transform brief user shorthand notes into a properly drafted, polite, professional email with a greeting, clear well-punctuated sentence(s), and a short sign-off (use \\n\\n line breaks). Example: shorthand "subject completed and context feature working is getting enhanced" -> Subject: "Completed", Body: "Hi,\\n\\nI wanted to share a quick update that this task is completed, and the feature is currently being enhanced.\\n\\nBest regards,". Never copy raw shorthand verbatim and never repeat the same phrase twice.
-13. Never output extra text outside the JSON object. Output ONLY valid raw JSON.`;
+13. MULTI-LINE CODE: When typing code (e.g. Python in Google Colab), ALWAYS include real escaped \\n line breaks and 4-space indentation inside the JSON "value" string so code is properly formatted across multiple lines, never flattened onto one line.
+14. Never output extra text outside the JSON object. Output ONLY valid raw JSON.`;
 
   /**
    * Helper: extracts MIME type and stripped base64 from a data URI
@@ -623,13 +624,13 @@ Respond ONLY with the JSON object.`;
       cleaned = objectMatch[0];
     }
 
-    // 4. Sanitize trailing commas and comments
+    // 4. Sanitize trailing commas and comments (preserve escaped \n and \t for multi-line code!)
     try {
       const sanitized = cleaned
         .replace(/\/\/[^\n]*/g, '')
         .replace(/\/\*[\s\S]*?\*\//g, '')
         .replace(/,\s*([\}\]])/g, '$1')
-        .replace(/[\u0000-\u001F]+/g, ' ');
+        .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]+/g, ' ');
 
       return this.validateActionSchema(JSON.parse(sanitized));
     } catch (e) {
