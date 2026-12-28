@@ -267,6 +267,13 @@ export class AgentEngine {
             await this.executeAction({ action: 'navigate', value: targetUrl }, tab);
             pendingNav.status = 'completed';
             stepRecord.status = 'completed';
+            stepRecord.verification = {
+              verified: true,
+              status: 'VERIFIED_SUCCESS',
+              confidence: 0.99,
+              explanation: `Navigated directly from ${tab.url} to ${targetUrl}.`
+            };
+            this.notify('step_verified', { step: this.stepCount, verification: stepRecord.verification });
             this.history.push(stepRecord);
             if (this.currentTask) this.currentTask.steps.push(stepRecord);
             this.planProgress = TaskPlanner.updateMilestoneProgress(this.plan, targetUrl, this.history);
@@ -620,9 +627,10 @@ export class AgentEngine {
         if (this.currentTask) this.currentTask.steps.push(stepRecord);
         this.notify('step_error', { step: this.stepCount, error: stepError.message });
 
-        if (this.history.filter(h => h.status === 'error').length >= 2) {
+        const isFatalProviderError = stepError?.status === 401 || stepError?.status === 403 || stepError?.status === 404;
+        if (isFatalProviderError || this.history.filter(h => h.status === 'error').length >= 2) {
           this.status = 'error';
-          this.notify('task_error', { error: `Encountered consecutive errors: ${stepError.message}` });
+          this.notify('task_error', { error: isFatalProviderError ? stepError.message : `Encountered consecutive errors: ${stepError.message}` });
           break;
         }
         await this.abortableSleep(800);

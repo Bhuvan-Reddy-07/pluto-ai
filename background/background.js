@@ -42,13 +42,18 @@ const DEFAULT_SETTINGS = {
   requireSensitiveConfirm: true
 };
 
+function resolveGeminiModel(model) {
+  if (!model || model === 'gemini-2.5-flash') {
+    return DEFAULT_SETTINGS.geminiModel;
+  }
+  return model;
+}
+
 // Initialize settings and crypto on installation
 chrome.runtime.onInstalled.addListener(async () => {
   const current = await chrome.storage.local.get(null);
   const updated = { ...DEFAULT_SETTINGS, ...current };
-  if (updated.geminiModel === 'gemini-2.5-flash') {
-    updated.geminiModel = DEFAULT_SETTINGS.geminiModel;
-  }
+  updated.geminiModel = resolveGeminiModel(updated.geminiModel);
   await chrome.storage.local.set(updated);
   await cryptoService.init();
   console.log("%c[PlutoAI Service Worker] Initialized with Multi-Provider AI Architecture.", "color: #38bdf8; font-weight: bold;");
@@ -162,7 +167,11 @@ async function handleMessageAsync(action, payload = {}, sender) {
       let model = '';
       if (provider === 'gemini') {
         apiKey = settings.geminiApiKey || payload.apiKey;
-        model = settings.geminiModel || 'gemini-3.5-flash-lite';
+        const normalizedModel = resolveGeminiModel(settings.geminiModel);
+        if (settings.geminiModel !== normalizedModel) {
+          await chrome.storage.local.set({ geminiModel: normalizedModel });
+        }
+        model = normalizedModel;
       } else if (provider === 'openai') {
         apiKey = settings.openaiApiKey || payload.apiKey;
         model = settings.openaiModel || 'gpt-4o';
@@ -203,7 +212,7 @@ async function handleMessageAsync(action, payload = {}, sender) {
         tabId,
         provider,
         apiKey,
-        model: payload.model || model,
+        model: provider === 'gemini' ? resolveGeminiModel(payload.model || model) : (payload.model || model),
         customEndpoint: settings.customEndpoint,
         maxSteps: parseInt(settings.maxSteps, 10) || 25,
         stepDelay: parseInt(settings.stepDelay, 10) || 350,
@@ -314,12 +323,21 @@ async function handleMessageAsync(action, payload = {}, sender) {
 
     case 'GET_SETTINGS': {
       const stored = await chrome.storage.local.get(null);
-      return { settings: { ...DEFAULT_SETTINGS, ...stored } };
+      const merged = { ...DEFAULT_SETTINGS, ...stored };
+      merged.geminiModel = resolveGeminiModel(merged.geminiModel);
+      if (stored.geminiModel !== merged.geminiModel) {
+        await chrome.storage.local.set({ geminiModel: merged.geminiModel });
+      }
+      return { settings: merged };
     }
 
     case 'SAVE_SETTINGS': {
-      await chrome.storage.local.set(payload);
-      return { settings: payload };
+      const next = { ...payload };
+      if ('geminiModel' in next) {
+        next.geminiModel = resolveGeminiModel(next.geminiModel);
+      }
+      await chrome.storage.local.set(next);
+      return { settings: next };
     }
 
     case 'TEST_API_KEY': {
@@ -356,10 +374,11 @@ async function testProviderConnection({ provider, apiKey, model, customEndpoint 
 
   const dummyPixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 
+  const targetModel = provider === 'gemini' ? resolveGeminiModel(model) : model;
   const result = await LLMProviderManager.queryModel({
     provider,
     apiKey,
-    model,
+    model: targetModel,
     customEndpoint,
     goal: "Verify privacy-first API connection.",
     step: 1,
