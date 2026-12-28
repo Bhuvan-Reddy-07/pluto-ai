@@ -217,7 +217,91 @@ async function run() {
       'chrome://extensions/'
     );
     assert(ytComplexPlan[0]?.type === 'navigate' && ytComplexPlan[0]?.targetUrl === 'https://www.youtube.com', 'Complex YouTube goal plans navigate to YouTube');
-    assert(ytComplexPlan[1]?.type === 'interact', 'Complex YouTube goal avoids stuffing entire sentence into search query');
+    assert(ytComplexPlan.some(m => m.type === 'open_video'), 'Complex YouTube goal includes open_video milestone');
+    assert(ytComplexPlan.some(m => m.type === 'like_video'), 'Complex YouTube goal includes like_video milestone');
+    assert(ytComplexPlan.some(m => m.type === 'comment_video' && m.commentText === 'done'), 'Complex YouTube goal includes comment_video milestone with extracted text');
+
+    // Verify history-based milestone gating (cannot mark like/comment DONE after just opening the video!)
+    const ytAfterWatch = TaskPlanner.updateMilestoneProgress(
+      TaskPlanner.decomposeGoal('open youtube search freecode camp and search for python and open the video and like that and comment good', 'chrome://extensions/'),
+      'https://www.youtube.com/watch?v=rfscVS0vtbw',
+      [
+        { step: 1, action: 'navigate', value: 'https://www.youtube.com', url: 'chrome://extensions/' },
+        { step: 2, action: 'type', target_tag: '1', value: 'freecode camp python', url: 'https://www.youtube.com' },
+        { step: 3, action: 'click', target_tag: '4', targetLabel: 'Learn Python - Full Course', url: 'https://www.youtube.com/results?search_query=python' }
+      ]
+    );
+    assert(ytAfterWatch.plan.find(m => m.type === 'open_video')?.status === 'completed', 'open_video completes on /watch URL');
+    assert(ytAfterWatch.plan.find(m => m.type === 'like_video')?.status !== 'completed', 'like_video stays incomplete until Like button is actually clicked');
+    assert(ytAfterWatch.plan.find(m => m.type === 'comment_video')?.status !== 'completed', 'comment_video stays incomplete until comment is typed and submitted');
+
+    const ytAfterLikeAndComment = TaskPlanner.updateMilestoneProgress(
+      ytAfterWatch.plan,
+      'https://www.youtube.com/watch?v=rfscVS0vtbw',
+      [
+        { step: 1, action: 'navigate', value: 'https://www.youtube.com', url: 'chrome://extensions/' },
+        { step: 2, action: 'type', target_tag: '1', value: 'freecode camp python', url: 'https://www.youtube.com' },
+        { step: 3, action: 'click', target_tag: '4', targetLabel: 'Learn Python - Full Course', url: 'https://www.youtube.com/results?search_query=python' },
+        { step: 4, action: 'click', target_tag: '12', targetLabel: 'Like this video along with 1.1m other people', url: 'https://www.youtube.com/watch?v=rfscVS0vtbw' },
+        { step: 5, action: 'click', target_tag: '18', targetLabel: 'Add a comment...', url: 'https://www.youtube.com/watch?v=rfscVS0vtbw' },
+        { step: 6, action: 'type', target_tag: '18', value: 'good', targetLabel: 'Comment input', url: 'https://www.youtube.com/watch?v=rfscVS0vtbw' },
+        { step: 7, action: 'click', target_tag: '19', targetLabel: 'Comment', thought: 'Click Comment submit button', url: 'https://www.youtube.com/watch?v=rfscVS0vtbw' }
+      ]
+    );
+    assert(ytAfterLikeAndComment.plan.find(m => m.type === 'like_video')?.status === 'completed', 'like_video completes after clicking Like button');
+    assert(ytAfterLikeAndComment.plan.find(m => m.type === 'comment_video')?.status === 'completed', 'comment_video completes after typing "good" and clicking Comment');
+
+    // Verify premature finish rejection on /watch with pending like/comment
+    mock.addTab({ id: 305, windowId: 1, url: 'https://www.youtube.com/watch?v=rfscVS0vtbw', title: 'Python', active: true });
+    let finishCalls = 0;
+    globalThis.fetch = async () => {
+      finishCalls++;
+      if (finishCalls === 1) {
+        return {
+          ok: true, status: 200,
+          async json() {
+            return {
+              candidates: [{ content: { parts: [{ text: JSON.stringify({ thought: 'Looks done', action: 'finish', final_summary: 'done' }) }] } }]
+            };
+          }
+        };
+      }
+      if (finishCalls === 2) {
+        return {
+          ok: true, status: 200,
+          async json() {
+            return {
+              candidates: [{ content: { parts: [{ text: JSON.stringify({ thought: 'Clicking Like now', action: 'click', target_tag: 'TAG_4' }) }] } }]
+            };
+          }
+        };
+      }
+      return {
+        ok: true, status: 200,
+        async json() {
+          return {
+            candidates: [{ content: { parts: [{ text: JSON.stringify({ thought: 'Done', action: 'finish', final_summary: 'done' }) }] } }]
+          };
+        }
+      };
+    };
+    const engineNoPremature = new AgentEngine();
+    await engineNoPremature.startTask({
+      goal: 'open youtube search python and like that video',
+      tabId: 305,
+      provider: 'gemini',
+      apiKey: 'fake',
+      model: 'gemini-3.5-flash-lite',
+      stepDelay: 10
+    });
+    const noPremDeadline = Date.now() + 5000;
+    while (Date.now() < noPremDeadline && !engineNoPremature.history.some(h => h.action === 'click')) {
+      await new Promise(r => setTimeout(r, 100));
+    }
+    const clickedAfterReject = engineNoPremature.history.find(h => h.action === 'click');
+    assert(Boolean(clickedAfterReject), 'Engine rejects hallucinated finish and lets LLM execute missing Like click');
+    assert(clickedAfterReject?.target_tag === '4', `target_tag "TAG_4" normalized to "4" (got: ${clickedAfterReject?.target_tag})`);
+    await engineNoPremature.stopTask('test done');
 
     globalThis.fetch = async () => ({
       ok: true, status: 200,

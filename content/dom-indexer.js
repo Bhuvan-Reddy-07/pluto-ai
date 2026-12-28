@@ -162,6 +162,7 @@
           name: el.getAttribute('name') || el.getAttribute('id') || (isDocCanvas ? 'docs_editor' : ''),
           id: el.id || '',
           role: isDocCanvas ? 'textbox' : (el.getAttribute('role') || ''),
+          ariaPressed: el.getAttribute('aria-pressed') || '',
           type: el.getAttribute('type') || (el.tagName === 'INPUT' ? 'text' : (isDocCanvas ? 'editor' : '')),
           href: el.getAttribute('href') || '',
           isContentEditable: Boolean(el.isContentEditable || isDocCanvas),

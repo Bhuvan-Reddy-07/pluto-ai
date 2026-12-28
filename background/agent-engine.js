@@ -372,6 +372,8 @@ export class AgentEngine {
           step: h.step,
           action: h.action,
           target_tag: h.target_tag,
+          targetLabel: h.targetLabel || '',
+          url: h.url || '',
           value: h.redactedValue !== undefined ? h.redactedValue : privacyFirewall.redactValueForHistory(h.value),
           thought: privacyFirewall.redactValueForHistory(h.thought),
           status: h.status
@@ -451,11 +453,21 @@ export class AgentEngine {
         }
         performanceMonitor.endTimer(stepId, 'vlm');
 
-        const targetTagMeta = sanitizedTags.find(t => String(t.tag) === String(aiResponse.target_tag || '').replace(/^TAG_/i, '').trim());
+        const normalizedTargetTag = aiResponse.target_tag !== undefined && aiResponse.target_tag !== null
+          ? String(aiResponse.target_tag).replace(/^TAG_/i, '').replace(/[\[\]]/g, '').trim()
+          : aiResponse.target_tag;
+        if (normalizedTargetTag !== undefined) {
+          aiResponse.target_tag = normalizedTargetTag;
+        }
+
+        const targetTagMeta = sanitizedTags.find(t => String(t.tag) === String(aiResponse.target_tag || ''));
         stepRecord.url = tab.url || '';
         stepRecord.thought = aiResponse.thought || "Deciding next privacy-safe action...";
         stepRecord.action = aiResponse.action;
         stepRecord.target_tag = aiResponse.target_tag;
+        stepRecord.targetLabel = targetTagMeta
+          ? (targetTagMeta.ariaLabel || targetTagMeta.text || targetTagMeta.placeholder || targetTagMeta.name || '')
+          : '';
         stepRecord.value = aiResponse.value;
         stepRecord.redactedValue = privacyFirewall.redactValueForHistory(aiResponse.value, targetTagMeta);
         stepRecord.press_enter = aiResponse.press_enter;
@@ -478,11 +490,33 @@ export class AgentEngine {
 
         // Robust Multi-Step Premature Finish Protection
         if (aiResponse.action === 'finish') {
-          // Check if any interactive milestones in the structured plan remain incomplete
-          const hasIncompleteMilestones = this.plan && this.plan.some(m =>
+          this.planProgress = TaskPlanner.updateMilestoneProgress(this.plan, tab.url, this.history);
+          const pendingActionMilestones = (this.plan || []).filter(m =>
             (m.status === 'pending' || m.status === 'in_progress') &&
-            (m.type === 'navigate' || m.type === 'search' || m.type === 'click_result' || m.type === 'fill_field' || m.type === 'type_content' || m.type === 'interact')
+            ['navigate', 'search', 'click_result', 'open_video', 'like_video', 'subscribe_channel', 'comment_video', 'fill_field', 'type_content', 'interact'].includes(m.type)
           );
+
+          // For cloud LLM multi-action video goals (like/comment/subscribe), reject hallucinated finish
+          // and nudge the model up to 2 times to execute the next real missing milestone.
+          const hasDynamicMissing = pendingActionMilestones.some(m =>
+            ['like_video', 'subscribe_channel', 'comment_video', 'open_video'].includes(m.type)
+          );
+          const finishRejections = this.history.filter(h => h.status === 'finish_rejected').length;
+
+          if (this.privacyMode !== 'offline' && hasDynamicMissing && finishRejections < 2) {
+            const missingTitles = pendingActionMilestones.map(m => `"${m.title}"`).join(', ');
+            const nudgeMsg = `Premature finish rejected: still NOT executed in session history: ${missingTitles}. Execute the next physical action now.`;
+            console.warn(`[PlutoAI AgentEngine] ${nudgeMsg}`);
+            stepRecord.status = 'finish_rejected';
+            stepRecord.thought = nudgeMsg;
+            this.history.push(stepRecord);
+            if (this.currentTask) this.currentTask.steps.push(stepRecord);
+            this.notify('plan_updated', { plan: this.plan, planProgress: this.planProgress });
+            await this.abortableSleep(250);
+            continue;
+          }
+
+          const hasIncompleteMilestones = pendingActionMilestones.length > 0;
 
           if (hasIncompleteMilestones || this.stepCount === 1) {
             // Consult the on-device semantic reasoner to advance the next required milestone
@@ -492,9 +526,12 @@ export class AgentEngine {
               aiResponse = fallbackAction;
               stepRecord.thought = aiResponse.thought;
               stepRecord.action = aiResponse.action;
-              stepRecord.target_tag = aiResponse.target_tag;
+              stepRecord.target_tag = String(aiResponse.target_tag || '').replace(/^TAG_/i, '').trim();
               stepRecord.value = aiResponse.value;
-              const fallbackTagMeta = sanitizedTags.find(t => String(t.tag) === String(aiResponse.target_tag || '').replace(/^TAG_/i, '').trim());
+              const fallbackTagMeta = sanitizedTags.find(t => String(t.tag) === String(stepRecord.target_tag || ''));
+              stepRecord.targetLabel = fallbackTagMeta
+                ? (fallbackTagMeta.ariaLabel || fallbackTagMeta.text || fallbackTagMeta.placeholder || fallbackTagMeta.name || '')
+                : '';
               stepRecord.redactedValue = privacyFirewall.redactValueForHistory(aiResponse.value, fallbackTagMeta);
               stepRecord.press_enter = aiResponse.press_enter;
               stepRecord.extracted_data = aiResponse.extracted_data;

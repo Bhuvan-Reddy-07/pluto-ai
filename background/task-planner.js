@@ -54,20 +54,59 @@ export class TaskPlanner {
       }
 
       // Complex multi-action YouTube workflows (channel, like, comment, subscribe, etc.)
-      // Let the VLM plan and execute actions dynamically instead of stuffing the whole sentence into a search box.
+      // Build explicit, history-verified milestones so the agent cannot mark actions DONE before doing them.
       if (/\b(channel|like|comment|subscribe|share|playlist|dislike)\b/i.test(rawGoal)) {
+        const wantsLike = /\blike\b/i.test(rawGoal);
+        const wantsSubscribe = /\bsubscribe\b/i.test(rawGoal);
+        const commentMatch = rawGoal.match(/\bcomment\s+(?:["']([^"']+)["']|(.+?))(?:\s+(?:and|then)\b|$)/i);
+        const commentText = commentMatch ? (commentMatch[1] || commentMatch[2] || '').trim() : '';
+
         milestones.push({
           id: milestoneId++,
-          title: "Execute YouTube Actions",
-          description: `Follow all requested steps on YouTube: "${rawGoal}"`,
-          type: "interact",
-          status: "pending"
+          title: "Search & Open Target Video",
+          description: "Search YouTube and open the matching target video watch page (/watch?v=...)",
+          type: "open_video",
+          expectedUrl: "youtube.com/watch",
+          status: currentHref.includes('youtube.com/watch') ? "completed" : "pending"
         });
+
+        if (wantsLike) {
+          milestones.push({
+            id: milestoneId++,
+            title: "Like the Video",
+            description: "Click the video's Like button (thumbs up) and verify aria-pressed becomes true",
+            type: "like_video",
+            status: "pending"
+          });
+        }
+
+        if (wantsSubscribe) {
+          milestones.push({
+            id: milestoneId++,
+            title: "Subscribe to Channel",
+            description: "Click the Subscribe button for the channel",
+            type: "subscribe_channel",
+            status: "pending"
+          });
+        }
+
+        if (commentMatch) {
+          milestones.push({
+            id: milestoneId++,
+            title: commentText ? `Comment "${commentText}"` : "Post a Comment",
+            description: commentText
+              ? `Click "Add a comment...", type "${commentText}", and click the Comment submit button`
+              : `Click "Add a comment...", type the requested comment, and click the Comment submit button`,
+            type: "comment_video",
+            commentText,
+            status: "pending"
+          });
+        }
 
         milestones.push({
           id: milestoneId++,
           title: "Verify Requested Actions",
-          description: "Confirm all requested YouTube actions completed before finishing",
+          description: "Confirm every requested YouTube action appears in session history before finishing",
           type: "verify",
           status: "pending"
         });
@@ -602,6 +641,47 @@ export class TaskPlanner {
         }
       } else if (m.type === 'sanitize_page') {
         if (history.length >= 1) {
+          m.status = 'completed';
+        }
+      } else if (m.type === 'open_video') {
+        if (currentHref.includes('youtube.com/watch') || currentHref.includes('/watch')) {
+          m.status = 'completed';
+        }
+      } else if (m.type === 'like_video') {
+        const didLike = history.some(h => {
+          if (h.action !== 'click') return false;
+          const label = `${h.targetLabel || ''} ${h.thought || ''}`.toLowerCase();
+          return /\blike\b/.test(label) && !/\bdislike\b/.test(label) && !/\blook\s+like\b/.test(label);
+        });
+        if (didLike) {
+          m.status = 'completed';
+        }
+      } else if (m.type === 'subscribe_channel') {
+        const didSub = history.some(h => {
+          if (h.action !== 'click') return false;
+          const label = `${h.targetLabel || ''} ${h.thought || ''}`.toLowerCase();
+          return /\bsubscribe\b/.test(label) && !/\bunsubscribe\b/.test(label);
+        });
+        if (didSub) {
+          m.status = 'completed';
+        }
+      } else if (m.type === 'comment_video') {
+        const typedComment = history.some(h => {
+          if (h.action !== 'type') return false;
+          if (h.url && !h.url.toLowerCase().includes('/watch')) return false;
+          if (m.commentText) {
+            return String(h.value || '').toLowerCase().includes(m.commentText.toLowerCase());
+          }
+          const ctx = `${h.targetLabel || ''} ${h.thought || ''}`.toLowerCase();
+          return ctx.includes('comment');
+        });
+        const submittedComment = history.some(h => {
+          if (h.action !== 'click') return false;
+          if (h.url && !h.url.toLowerCase().includes('/watch')) return false;
+          const label = `${h.targetLabel || ''} ${h.thought || ''}`.toLowerCase();
+          return /\bcomment\b/.test(label) && !label.includes('add a comment');
+        });
+        if (typedComment && submittedComment) {
           m.status = 'completed';
         }
       } else if (m.type === 'interact') {
