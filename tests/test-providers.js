@@ -51,7 +51,7 @@ async function run() {
     const res = await LLMProviderManager.queryModel({
       provider: 'gemini',
       apiKey: 'test-key',
-      model: 'gemini-2.5-flash',
+      model: 'gemini-3.5-flash-lite',
       goal: 'Click login',
       step: 1,
       history: [],
@@ -61,18 +61,18 @@ async function run() {
       imageBase64: 'data:image/png;base64,iVBORw0KGgo='
     });
 
-    assert(capturedUrl.includes('models/gemini-2.5-flash:generateContent'), `Gemini uses configured model (URL: ${capturedUrl.split('?')[0]})`);
+    assert(capturedUrl.includes('models/gemini-3.5-flash-lite:generateContent'), `Gemini uses configured model (URL: ${capturedUrl.split('?')[0]})`);
     assert(
       capturedBody?.contents?.[0]?.parts?.[1]?.inlineData?.mimeType === 'image/png',
       `Gemini sends image/png MIME for PNG data URL (got: ${capturedBody?.contents?.[0]?.parts?.[1]?.inlineData?.mimeType})`
     );
     assert(res.action === 'click' && res.target_tag === '1', 'Gemini valid JSON action parsed cleanly');
 
-    // --- 2. Gemini detects image/jpeg MIME correctly ---
+    // --- 2. Gemini detects image/jpeg MIME correctly & honors model override ---
     await LLMProviderManager.queryModel({
       provider: 'gemini',
       apiKey: 'test-key',
-      model: 'gemini-2.5-pro',
+      model: 'gemini-3.5-pro',
       goal: 'Click login',
       step: 1,
       history: [],
@@ -81,7 +81,7 @@ async function run() {
       tags: [],
       imageBase64: 'data:image/jpeg;base64,/9j/4AAQ='
     });
-    assert(capturedUrl.includes('models/gemini-2.5-pro:generateContent'), 'Gemini honors gemini-2.5-pro override');
+    assert(capturedUrl.includes('models/gemini-3.5-pro:generateContent'), 'Gemini honors custom model override');
     assert(
       capturedBody?.contents?.[0]?.parts?.[1]?.inlineData?.mimeType === 'image/jpeg',
       'Gemini detects image/jpeg MIME from data URI'
@@ -101,7 +101,7 @@ async function run() {
         await LLMProviderManager.queryModel({
           provider: 'gemini',
           apiKey: 'bad-key',
-          model: 'gemini-2.5-flash',
+          model: 'gemini-3.5-flash-lite',
           goal: 'Search for puppies on youtube',
           step: 1,
           history: [],
@@ -130,7 +130,7 @@ async function run() {
       await LLMProviderManager.queryModel({
         provider: 'gemini',
         apiKey: 'test-key',
-        model: 'gemini-2.5-flash',
+        model: 'gemini-3.5-flash-lite',
         goal: 'Click login',
         step: 1,
         history: [],

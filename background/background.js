@@ -13,7 +13,7 @@ import { performanceMonitor } from './performance-monitor.js';
 const DEFAULT_SETTINGS = {
   provider: 'gemini',
   geminiApiKey: '',
-  geminiModel: 'gemini-2.5-flash',
+  geminiModel: 'gemini-3.5-flash-lite',
   openaiApiKey: '',
   openaiModel: 'gpt-4o',
   claudeApiKey: '',
@@ -46,6 +46,9 @@ const DEFAULT_SETTINGS = {
 chrome.runtime.onInstalled.addListener(async () => {
   const current = await chrome.storage.local.get(null);
   const updated = { ...DEFAULT_SETTINGS, ...current };
+  if (updated.geminiModel === 'gemini-2.5-flash') {
+    updated.geminiModel = DEFAULT_SETTINGS.geminiModel;
+  }
   await chrome.storage.local.set(updated);
   await cryptoService.init();
   console.log("%c[PlutoAI Service Worker] Initialized with Multi-Provider AI Architecture.", "color: #38bdf8; font-weight: bold;");
@@ -159,7 +162,7 @@ async function handleMessageAsync(action, payload = {}, sender) {
       let model = '';
       if (provider === 'gemini') {
         apiKey = settings.geminiApiKey || payload.apiKey;
-        model = settings.geminiModel || 'gemini-2.5-flash';
+        model = settings.geminiModel || 'gemini-3.5-flash-lite';
       } else if (provider === 'openai') {
         apiKey = settings.openaiApiKey || payload.apiKey;
         model = settings.openaiModel || 'gpt-4o';

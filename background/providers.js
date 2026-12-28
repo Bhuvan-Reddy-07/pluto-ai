@@ -139,7 +139,7 @@ Respond ONLY with the JSON object.`;
     try {
       switch (normalizedProvider) {
         case 'gemini':
-          return await this.callGemini({ apiKey, model: model || 'gemini-2.5-flash', promptText, imageBase64: cleanBase64, imageMimeType, signal });
+          return await this.callGemini({ apiKey, model: model || 'gemini-3.5-flash-lite', promptText, imageBase64: cleanBase64, imageMimeType, signal });
         case 'openai':
           return await this.callOpenAI({ apiKey, model: model || 'gpt-4o', promptText, imageBase64: cleanBase64, imageMimeType, customEndpoint, signal });
         case 'claude':
@@ -157,7 +157,7 @@ Respond ONLY with the JSON object.`;
         case 'cohere':
           return await this.callCohere({ apiKey, model: model || 'command-r-plus', promptText, imageBase64: cleanBase64, imageMimeType, signal });
         case 'openrouter':
-          return await this.callOpenRouter({ apiKey, model: model || 'google/gemini-2.5-flash', promptText, imageBase64: cleanBase64, imageMimeType, signal });
+          return await this.callOpenRouter({ apiKey, model: model || 'google/gemini-3.5-flash-lite', promptText, imageBase64: cleanBase64, imageMimeType, signal });
         case 'ollama':
           return await this.callOllama({ customEndpoint: customEndpoint || 'http://localhost:11434', model: model || 'llama3.2-vision', promptText, imageBase64: cleanBase64, signal });
         case 'custom':
@@ -182,7 +182,7 @@ Respond ONLY with the JSON object.`;
   static async callGemini({ apiKey, model, promptText, imageBase64, imageMimeType = 'image/png', signal }) {
     if (!apiKey) throw new Error("Gemini API key is required. Please set it in PlutoAI Settings.");
 
-    const targetModel = (model && model.trim()) ? model.trim() : 'gemini-2.5-flash';
+    const targetModel = (model && model.trim()) ? model.trim() : 'gemini-3.5-flash-lite';
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:generateContent?key=${apiKey}`;
 
     const parts = [{ text: promptText }];
@@ -391,7 +391,7 @@ Respond ONLY with the JSON object.`;
   static async callOpenRouter({ apiKey, model, promptText, imageBase64, imageMimeType, signal }) {
     return this.callOpenAI({
       apiKey,
-      model: model || "google/gemini-2.5-flash",
+      model: model || "google/gemini-3.5-flash-lite",
       promptText,
       imageBase64,
       imageMimeType,
