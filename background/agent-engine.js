@@ -317,8 +317,8 @@ export class AgentEngine {
           perceptionData = await this.sendTabMessage(this.activeTabId, { action: 'RUN_LOCAL_PERCEPTION' });
         }
 
-        await new Promise(r => setTimeout(r, 100)); // allow DOM overlay paint
-        const rawScreenshotDataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
+        await this.abortableSleep(120); // allow DOM overlay paint
+        const rawScreenshotDataUrl = await this.captureTabScreenshot(tab.windowId);
         await this.sendTabMessage(this.activeTabId, { action: 'HIDE_TAGS' }).catch(() => {});
         performanceMonitor.endTimer(stepId, 'perception');
 
@@ -376,16 +376,22 @@ export class AgentEngine {
         });
 
         // Build redacted history view so raw secrets from prior steps never leave the browser
-        const sanitizedHistory = this.history.map(h => ({
-          step: h.step,
-          action: h.action,
-          target_tag: h.target_tag,
-          targetLabel: h.targetLabel || '',
-          url: h.url || '',
-          value: h.redactedValue !== undefined ? h.redactedValue : privacyFirewall.redactValueForHistory(h.value),
-          thought: privacyFirewall.redactValueForHistory(h.thought),
-          status: h.status
-        }));
+        const sanitizedHistory = this.history.map(h => {
+          let thoughtText = privacyFirewall.redactValueForHistory(h.thought);
+          if (h.verification?.status === 'STATE_UNCHANGED' && h.action === 'click') {
+            thoughtText = `${thoughtText} [NO EFFECT: click did not change URL or DOM — try a different tag or inner element]`.trim();
+          }
+          return {
+            step: h.step,
+            action: h.action,
+            target_tag: h.target_tag,
+            targetLabel: h.targetLabel || '',
+            url: h.url || '',
+            value: h.redactedValue !== undefined ? h.redactedValue : privacyFirewall.redactValueForHistory(h.value),
+            thought: thoughtText,
+            status: h.status
+          };
+        });
 
         // ==========================================
         // 4. FIREWALL: Outbound Zero-Raw-PII Gatekeeper
@@ -1016,6 +1022,31 @@ export class AgentEngine {
     if (this.abortController) {
       this.abortController.abort();
     }
+  }
+
+  /**
+   * Captures visible tab screenshot with retry for transient GPU/compositor
+   * "image readback failed" errors; degrades gracefully to DOM-only (null) if unavailable.
+   */
+  async captureTabScreenshot(windowId, retries = 2) {
+    if (typeof chrome === 'undefined' || !chrome.tabs?.captureVisibleTab) {
+      return null;
+    }
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      try {
+        return await chrome.tabs.captureVisibleTab(windowId, { format: 'jpeg', quality: 75 });
+      } catch (err) {
+        const msg = String(err?.message || err);
+        const isTransient = /readback|captur|busy|cannot be edited/i.test(msg);
+        if (attempt < retries && isTransient) {
+          await this.abortableSleep(300 * (attempt + 1));
+          continue;
+        }
+        console.warn(`[PlutoAI AgentEngine] captureVisibleTab failed (${msg}); continuing with DOM-only perception.`);
+        return null;
+      }
+    }
+    return null;
   }
 
   async getActiveTab() {

@@ -502,6 +502,36 @@ async function run() {
     );
     assert(replyAfterClick.plan.find(m => m.type === 'gmail_reply_open')?.status === 'completed', 'gmail_reply_open completes after clicking Reply all');
 
+    assert(replyAfterClick.plan.find(m => m.type === 'gmail_reply_open')?.status === 'completed', 'gmail_reply_open completes after clicking Reply all');
+
+    // --- 10. YouTube "open youtube play despacito song" query extraction ---
+    const { NLPEngine } = await import('../background/nlp-engine.js');
+    assert(
+      NLPEngine.extractSearchQuery('open youtube play despacito song') === 'despacito song',
+      `Direct play query extracted cleanly (got: "${NLPEngine.extractSearchQuery('open youtube play despacito song')}")`
+    );
+
+    // --- 11. captureTabScreenshot retries transient "image readback failed" and degrades gracefully ---
+    const origCapture = mock.chrome.tabs.captureVisibleTab;
+    let captureAttempts = 0;
+    mock.chrome.tabs.captureVisibleTab = async () => {
+      captureAttempts++;
+      if (captureAttempts === 1) throw new Error('Failed to capture tab: image readback failed');
+      return 'data:image/jpeg;base64,/9j/OK';
+    };
+    const engineCap = new AgentEngine();
+    engineCap.status = 'running';
+    engineCap.abortController = new AbortController();
+    const capOk = await engineCap.captureTabScreenshot(1, 2);
+    assert(captureAttempts === 2 && capOk === 'data:image/jpeg;base64,/9j/OK', 'captureTabScreenshot retries and recovers from image readback failed');
+
+    mock.chrome.tabs.captureVisibleTab = async () => {
+      throw new Error('Failed to capture tab: image readback failed');
+    };
+    const capFallback = await engineCap.captureTabScreenshot(1, 1);
+    assert(capFallback === null, 'captureTabScreenshot degrades to DOM-only (null) instead of crashing task');
+    mock.chrome.tabs.captureVisibleTab = origCapture;
+
     // --- 8. Non-navigation goal on chrome://extensions fails immediately on Step 1 (no pointless retry) ---
     mock.addTab({ id: 304, windowId: 1, url: 'chrome://extensions/', title: 'Extensions', active: true });
     const engineRestricted = new AgentEngine();

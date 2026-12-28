@@ -196,6 +196,12 @@ export class NLPEngine {
       return quotedMatch[1].trim();
     }
 
+    // 1b. Direct "open youtube [and] play <query>" (e.g. "open youtube play despacito song")
+    const directPlayMatch = normalized.match(/^(?:open|go\s+to|navigate\s+to)\s+(?:youtube|yt)\s+(?:and\s+)?(?:play|watch|listen\s+to)\s+(?!(?:the\s+)?(?:first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th|last|top|video\s*#\d+)\b)(.+)$/i);
+    if (directPlayMatch && directPlayMatch[1].trim() && !/\b(?:for|of)\b/i.test(directPlayMatch[1].slice(0, 20))) {
+      return directPlayMatch[1].replace(/\s+on\s+youtube$/i, '').trim();
+    }
+
     // 2. Target of preposition after ordinal/video action
     const prepTargetMatch = normalized.match(/(?:play|watch|open|click|view)\s+(?:the\s+)?(?:first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th|last|top|penultimate)?\s*(?:video|result|link|track|item)?\s*(?:#\d+|\d+)?\s+(?:for|of|on|about)\s+(.+?)(?:\s+(?:on\s+youtube|on\s+google|in\s+youtube|in\s+google)|$)/i);
     if (prepTargetMatch && prepTargetMatch[1].trim()) {

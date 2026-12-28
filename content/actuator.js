@@ -60,6 +60,15 @@
         throw new Error(`Element with tag [${tag}] was not found on the page.`);
       }
 
+      // If target is a table/list row (e.g. Gmail tr.zA), click the inner clickable subject/link
+      // rather than dead outer padding/checkbox cells
+      if (el.tagName === 'TR' || el.getAttribute?.('role') === 'row') {
+        const innerTarget = el.querySelector('span.bog, td.a4W, [role="link"], a[href], td.xY .y6');
+        if (innerTarget) {
+          el = innerTarget;
+        }
+      }
+
       // Scroll into view if not visible
       el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
       await new Promise(r => setTimeout(r, 220));

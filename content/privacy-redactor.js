@@ -135,8 +135,11 @@
 
         img.onload = () => {
           const canvas = document.createElement('canvas');
-          canvas.width = img.width;
-          canvas.height = img.height;
+          // Downscale very high-DPI / wide screenshots (max 1280px wide) to cut LLM latency & token size
+          const maxWidth = 1280;
+          const downscale = img.width > maxWidth ? (maxWidth / img.width) : 1;
+          canvas.width = Math.round(img.width * downscale);
+          canvas.height = Math.round(img.height * downscale);
           const ctx = canvas.getContext('2d');
 
           if (!ctx) {
@@ -144,10 +147,10 @@
           }
 
           // Draw base screenshot
-          ctx.drawImage(img, 0, 0);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
-          const scaleX = img.width / (window.innerWidth || 1280);
-          const scaleY = img.height / (window.innerHeight || 800);
+          const scaleX = canvas.width / (window.innerWidth || 1280);
+          const scaleY = canvas.height / (window.innerHeight || 800);
 
           for (const entity of piiEntities) {
             const rect = entity.rect;
@@ -160,8 +163,8 @@
 
             const x = Math.max(0, Math.round(rawX * scaleX));
             const y = Math.max(0, Math.round(rawY * scaleY));
-            const w = Math.min(img.width - x, Math.max(16, Math.round(rawW * scaleX)));
-            const h = Math.min(img.height - y, Math.max(16, Math.round(rawH * scaleY)));
+            const w = Math.min(canvas.width - x, Math.max(16, Math.round(rawW * scaleX)));
+            const h = Math.min(canvas.height - y, Math.max(16, Math.round(rawH * scaleY)));
 
             if (w <= 0 || h <= 0) continue;
 
@@ -243,7 +246,7 @@
               if (!t || !t.tag || !t.rect) continue;
               const bx = Math.max(1, Math.round(t.rect.x * scaleX));
               const by = Math.max(1, Math.round(t.rect.y * scaleY));
-              if (bx >= img.width - 6 || by >= img.height - 6) continue;
+              if (bx >= canvas.width - 6 || by >= canvas.height - 6) continue;
               const label = String(t.tag);
               const bw = Math.max(Math.round(16 * scaleX), Math.ceil(ctx.measureText(label).width + 6 * scaleX));
               const bh = Math.round(14 * scaleY);
@@ -259,9 +262,10 @@
           }
 
           try {
-            resolve(canvas.toDataURL('image/png'));
+            // JPEG at 0.72 quality is 5-10x smaller than raw PNG for faster cloud VLM inference
+            resolve(canvas.toDataURL('image/jpeg', 0.72));
           } catch (e) {
-            resolve(canvas.toDataURL('image/jpeg', 0.90));
+            resolve(canvas.toDataURL('image/png'));
           }
         };
 
