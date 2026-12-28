@@ -553,9 +553,55 @@ export class TaskPlanner {
     }
 
     // =========================================================================
-    // PLAN TYPE F: Google Search & Link Exploration Flow
+    // PLAN TYPE E2: Google Colab / Notebook Coding Flow
     // =========================================================================
-    if (goalLower.includes('google') || goalLower.includes('search for') || goalLower.includes('look up') || (goalLower.includes('search') && !goalLower.includes('youtube'))) {
+    if (platformInfo.platform === 'google_colab') {
+      const isOnColab = currentHref.includes('colab.research.google.com');
+
+      milestones.push({
+        id: milestoneId++,
+        title: "Navigate to Google Colab",
+        description: "Open Google Colab at https://colab.research.google.com/",
+        type: "navigate",
+        targetUrl: platformInfo.targetUrl || "https://colab.research.google.com/",
+        status: isOnColab ? "completed" : "pending",
+        expectedUrl: "colab.research.google.com"
+      });
+
+      milestones.push({
+        id: milestoneId++,
+        title: "Create New Notebook",
+        description: 'Click "+ New notebook" or open the Colab notebook editor',
+        type: "interact",
+        status: "pending"
+      });
+
+      milestones.push({
+        id: milestoneId++,
+        title: "Add Requested Code & Text Cells",
+        description: `Complete the notebook request: "${rawGoal}"`,
+        type: "interact",
+        status: "pending"
+      });
+
+      milestones.push({
+        id: milestoneId++,
+        title: "Verify Notebook Content",
+        description: "Confirm requested code/text cells are populated before finishing",
+        type: "verify",
+        status: "pending"
+      });
+
+      return milestones;
+    }
+
+    // =========================================================================
+    // PLAN TYPE F: Google Search & Link Exploration Flow
+    // (Only trigger when user actually wants Google Search — NOT Google Colab/Drive/Calendar/Keep/etc.)
+    // =========================================================================
+    const isOtherGoogleApp = /\bgoogle\s+(?:drive|calendar|keep|maps|translate|meet|photos|classroom|notebook|colab|mail|docs?|sheets?|forms?|slides?|scholar|cloud|analytics|play)\b/i.test(goalLower);
+    const isGoogleSearchIntent = !isOtherGoogleApp && (goalLower.includes('search for') || goalLower.includes('look up') || (goalLower.includes('google') && /\b(search|find|lookup|look up|query)\b/i.test(goalLower)) || (goalLower.includes('search') && !goalLower.includes('youtube')));
+    if (isGoogleSearchIntent) {
       const isAlreadyOnGoogle = currentHref.includes('google.com');
 
       milestones.push({

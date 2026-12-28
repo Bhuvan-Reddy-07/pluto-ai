@@ -191,8 +191,12 @@ export class AgentEngine {
    * Detects when the agent repeats the exact same action on the same target/URL 3 times
    */
   isStuckInLoop(actionObj, currentUrl) {
-    if (!actionObj || ['wait', 'scroll', 'finish', 'ask_user'].includes(actionObj.action)) {
+    if (!actionObj || ['scroll', 'finish', 'ask_user'].includes(actionObj.action)) {
       return false;
+    }
+    if (actionObj.action === 'wait') {
+      const recentWaits = this.history.slice(-3);
+      return recentWaits.length >= 3 && recentWaits.every(h => h.action === 'wait' && (h.url || '') === (currentUrl || ''));
     }
     const sig = `${actionObj.action}|${String(actionObj.target_tag || '').replace(/^TAG_/i, '')}|${currentUrl || ''}`;
     const recent = this.history.slice(-2);
@@ -392,6 +396,13 @@ export class AgentEngine {
             status: h.status
           };
         });
+
+        // Warn model if it already waited 2+ times on the same URL without making progress
+        const trailingWaits = [...this.history].reverse().findIndex(h => h.action !== 'wait');
+        const consecutiveWaits = trailingWaits === -1 ? this.history.length : trailingWaits;
+        if (consecutiveWaits >= 2 && sanitizedHistory.length > 0) {
+          sanitizedHistory[sanitizedHistory.length - 1].thought += ' [WARNING: waited repeatedly with no DOM change — do NOT wait again; click a visible tag, try a direct URL, or explain the blocker]';
+        }
 
         // ==========================================
         // 4. FIREWALL: Outbound Zero-Raw-PII Gatekeeper

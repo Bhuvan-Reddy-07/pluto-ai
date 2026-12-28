@@ -532,6 +532,40 @@ async function run() {
     assert(capFallback === null, 'captureTabScreenshot degrades to DOM-only (null) instead of crashing task');
     mock.chrome.tabs.captureVisibleTab = origCapture;
 
+    // --- 12. Google Colab / Notebook planning & non-Search Google apps ---
+    const colabPlan = TaskPlanner.decomposeGoal(
+      'open google notebook and make a notebook and code there prime numbers in python and give explaination f prime numbers in the text',
+      'chrome://extensions/'
+    );
+    assert(
+      colabPlan[0]?.type === 'navigate' && colabPlan[0]?.targetUrl === 'https://colab.research.google.com/',
+      `Google notebook goal navigates directly to Colab (got: ${colabPlan[0]?.targetUrl})`
+    );
+    const drivePlan = TaskPlanner.decomposeGoal('open google drive and open my folder', 'chrome://extensions/');
+    assert(
+      !drivePlan.some(m => m.type === 'search' && m.expectedUrl === 'google.com/search'),
+      'Google Drive goal is NOT hijacked into Google Search plan'
+    );
+
+    // --- 13. dom-indexer querySelectorAllDeep pierces open Shadow DOM ---
+    const diCode = fs.readFileSync(path.join(root, 'content/dom-indexer.js'), 'utf8');
+    const shadowBtn = { tagName: 'BUTTON', id: 'new-notebook-btn' };
+    const shadowRoot = { querySelectorAll: (sel) => (sel.includes('button') ? [shadowBtn] : []) };
+    const hostEl = { tagName: 'COLAB-HOME', shadowRoot };
+    const diSandbox = {
+      window: { innerWidth: 1280, innerHeight: 800, scrollX: 0, scrollY: 0, pageXOffset: 0, pageYOffset: 0, __PLUTO__: {} },
+      document: {
+        querySelectorAll: (sel) => (sel === '*' ? [hostEl] : []),
+        body: { appendChild() {} },
+        createElement: () => ({ style: {}, appendChild() {}, remove() {} })
+      },
+      console
+    };
+    diSandbox.window.window = diSandbox.window;
+    vm.runInNewContext(diCode, diSandbox);
+    const deepFound = diSandbox.window.__AutoBrowserDOM.querySelectorAllDeep('button');
+    assert(deepFound.includes(shadowBtn), 'dom-indexer querySelectorAllDeep finds buttons inside open Shadow DOM');
+
     // --- 8. Non-navigation goal on chrome://extensions fails immediately on Step 1 (no pointless retry) ---
     mock.addTab({ id: 304, windowId: 1, url: 'chrome://extensions/', title: 'Extensions', active: true });
     const engineRestricted = new AgentEngine();

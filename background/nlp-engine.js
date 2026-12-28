@@ -306,6 +306,16 @@ export class NLPEngine {
     const explicitUrlMatch = (goal || '').match(/https?:\/\/[^\s"'>]+/i);
     const explicitUrl = explicitUrlMatch ? explicitUrlMatch[0].trim() : null;
 
+    // Google Colab / Notebook
+    if (/\b(colab|google\s+colab|google\s+notebook|colab\.research\.google\.com)\b/i.test(gl)) {
+      return {
+        platform: 'google_colab',
+        targetUrl: explicitUrl || 'https://colab.research.google.com/',
+        domainKey: 'colab.research.google.com',
+        isCurrent: cur.includes('colab.research.google.com')
+      };
+    }
+
     // Gmail
     if (gl.includes('gmail') || gl.includes('mail.google.com')) {
       return {

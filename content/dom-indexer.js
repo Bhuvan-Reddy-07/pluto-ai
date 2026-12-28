@@ -8,6 +8,39 @@
     badgeContainer: null,
 
     /**
+     * Queries elements across light DOM AND open Shadow DOM roots
+     * (unlocks Google Colab, Material Web, YouTube Polymer, Reddit, etc.)
+     */
+    querySelectorAllDeep(selector, root = document) {
+      const results = [];
+      const seen = new Set();
+      const visit = (node) => {
+        if (!node || typeof node.querySelectorAll !== 'function') return;
+        let matched = [];
+        try {
+          matched = node.querySelectorAll(selector);
+        } catch (e) {}
+        for (const el of matched) {
+          if (!seen.has(el)) {
+            seen.add(el);
+            results.push(el);
+          }
+        }
+        let all = [];
+        try {
+          all = node.querySelectorAll('*');
+        } catch (e) {}
+        for (const el of all) {
+          if (el.shadowRoot) {
+            visit(el.shadowRoot);
+          }
+        }
+      };
+      visit(root);
+      return results;
+    },
+
+    /**
      * Finds and indexes all interactive elements currently visible in the viewport
      */
     indexAndTagElements() {
@@ -80,7 +113,7 @@
       const isroAuthFields = Array.from(document.querySelectorAll('input[name="officer_id"], input[name="pwd"], input[type="password"], input[name="pan_number"], .btn-mission-auth, button[type="submit"]'));
       const gmailNavAndRows = Array.from(document.querySelectorAll('[role="navigation"] a[href], [role="navigation"] [role="link"], tr.zA')).slice(0, 40);
 
-      let rawElements = Array.from(document.querySelectorAll(selector));
+      let rawElements = this.querySelectorAllDeep(selector);
       const priorityElements = [
         ...autocompleteOptions,
         ...dialogControls,
