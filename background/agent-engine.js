@@ -273,6 +273,16 @@ export class AgentEngine {
           preview: this.lastSanitizedPreview
         });
 
+        // Build redacted history view so raw secrets from prior steps never leave the browser
+        const sanitizedHistory = this.history.map(h => ({
+          step: h.step,
+          action: h.action,
+          target_tag: h.target_tag,
+          value: h.redactedValue !== undefined ? h.redactedValue : privacyFirewall.redactValueForHistory(h.value),
+          thought: privacyFirewall.redactValueForHistory(h.thought),
+          status: h.status
+        }));
+
         // ==========================================
         // 4. FIREWALL: Outbound Zero-Raw-PII Gatekeeper
         // ==========================================
@@ -280,6 +290,7 @@ export class AgentEngine {
           prompt: this.currentTask.goal,
           imageBase64: sanitizedScreenshot,
           tags: sanitizedTags,
+          history: sanitizedHistory,
           piiEntities,
           mode: this.privacyMode
         });
@@ -289,7 +300,7 @@ export class AgentEngine {
         }
 
         // ==========================================
-        // 5. ENCRYPT: Web Crypto AES-GCM Payload Packaging
+        // 5. INTEGRITY: Local Audit Hash (Transport protected by HTTPS/TLS)
         // ==========================================
         performanceMonitor.startTimer(stepId, 'encryption');
         const encryptedEnvelope = await cryptoService.encryptPayload({
@@ -299,6 +310,8 @@ export class AgentEngine {
           url: tab.url,
           title: tab.title
         });
+        stepRecord.integrityHash = encryptedEnvelope?.integrityHash || null;
+        stepRecord.sessionFingerprint = encryptedEnvelope?.sessionFingerprint || null;
         performanceMonitor.endTimer(stepId, 'encryption');
 
         // ==========================================
@@ -321,7 +334,7 @@ export class AgentEngine {
           aiResponse = this.runLocalOfflineReasoner(this.currentTask.goal, sanitizedTags, ocrBlocks, tab);
           await new Promise(r => setTimeout(r, 600));
         } else {
-          // Remote VLM Reasoner with Sanitized Visual & Structured Tokens + Antigravity Plan Context
+          // Remote VLM Reasoner with Sanitized Visual & Structured Tokens + Redacted History
           aiResponse = await LLMProviderManager.queryModel({
             provider: this.currentTask.provider,
             apiKey: this.currentTask.apiKey,
@@ -329,7 +342,7 @@ export class AgentEngine {
             customEndpoint: this.currentTask.customEndpoint,
             goal: this.currentTask.goal,
             step: this.stepCount,
-            history: this.history,
+            history: sanitizedHistory,
             url: tab.url,
             title: tab.title,
             tags: sanitizedTags,
@@ -340,10 +353,12 @@ export class AgentEngine {
         }
         performanceMonitor.endTimer(stepId, 'vlm');
 
+        const targetTagMeta = sanitizedTags.find(t => String(t.tag) === String(aiResponse.target_tag || '').replace(/^TAG_/i, '').trim());
         stepRecord.thought = aiResponse.thought || "Deciding next privacy-safe action...";
         stepRecord.action = aiResponse.action;
         stepRecord.target_tag = aiResponse.target_tag;
         stepRecord.value = aiResponse.value;
+        stepRecord.redactedValue = privacyFirewall.redactValueForHistory(aiResponse.value, targetTagMeta);
         stepRecord.press_enter = aiResponse.press_enter;
         stepRecord.extracted_data = aiResponse.extracted_data;
         stepRecord.user_question = aiResponse.user_question;

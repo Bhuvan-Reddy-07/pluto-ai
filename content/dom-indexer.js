@@ -145,22 +145,27 @@
                             el.classList?.contains('docs-editor-container') ||
                             el.classList?.contains('notion-page-content');
 
+        const rawFieldValue = (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') ? el.value : '';
+        const isSecretInput = el.type === 'password' || el.getAttribute('type') === 'password' || /pwd|password|passcode|cvv|secret|token/i.test(el.name || '') || /pwd|password|passcode|cvv|secret|token/i.test(el.id || '');
+        const safeText = isDocCanvas ? 'Google Docs Document Canvas Editor' : this.redactInlinePII(this.cleanText(el.innerText || el.textContent || ''));
+        const safeValue = (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT')
+          ? (isSecretInput ? '[REDACTED_PASSWORD_FIELD]' : this.redactInlinePII(rawFieldValue))
+          : '';
+
         // Extract metadata for the AI
         const tagMeta = {
           tag: currentTag,
           tagName: isDocCanvas ? 'DOCUMENT_EDITOR' : el.tagName,
-          text: isDocCanvas ? 'Google Docs Document Canvas Editor' : this.cleanText(el.innerText || el.textContent || ''),
+          text: safeText,
           placeholder: isDocCanvas ? 'Document Body' : (el.placeholder || ''),
-          ariaLabel: isDocCanvas ? 'Google Docs Document Editor Canvas' : (el.getAttribute('aria-label') || el.getAttribute('title') || ''),
+          ariaLabel: isDocCanvas ? 'Google Docs Document Editor Canvas' : this.redactInlinePII(el.getAttribute('aria-label') || el.getAttribute('title') || ''),
           name: el.getAttribute('name') || el.getAttribute('id') || (isDocCanvas ? 'docs_editor' : ''),
           id: el.id || '',
           role: isDocCanvas ? 'textbox' : (el.getAttribute('role') || ''),
           type: el.getAttribute('type') || (el.tagName === 'INPUT' ? 'text' : (isDocCanvas ? 'editor' : '')),
           href: el.getAttribute('href') || '',
           isContentEditable: Boolean(el.isContentEditable || isDocCanvas),
-          value: (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') 
-            ? ((el.type === 'password' || el.getAttribute('type') === 'password' || el.name?.includes('pwd') || el.id?.includes('pwd') || el.id?.includes('password')) ? '[REDACTED_PASSWORD_FIELD]' : el.value) 
-            : '',
+          value: safeValue,
           rect: {
             x: Math.round(rect.x),
             y: Math.round(rect.y),
@@ -184,6 +189,20 @@
     cleanText(str) {
       if (!str) return '';
       return str.replace(/\s+/g, ' ').trim().slice(0, 100);
+    },
+
+    redactInlinePII(str) {
+      if (!str || typeof str !== 'string') return '';
+      return str
+        .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, '[REDACTED_JWT]')
+        .replace(/\bAIza[0-9A-Za-z-_]{30,40}\b/g, '[REDACTED_API_KEY]')
+        .replace(/\bsk-[a-zA-Z0-9_-]{20,}\b/g, '[REDACTED_API_KEY]')
+        .replace(/\b(?:\d{4}[-\s]?){3}\d{4}\b/g, '[REDACTED_CARD]')
+        .replace(/\b\d{4}\s\d{4}\s\d{4}\b/g, '[REDACTED_AADHAAR]')
+        .replace(/\b\d{3}-\d{2}-\d{4}\b/g, '[REDACTED_SSN]')
+        .replace(/\b[A-Z]{5}[0-9]{4}[A-Z]{1}\b/g, '[REDACTED_PAN]')
+        .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[REDACTED_EMAIL]')
+        .replace(/(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b/g, '[REDACTED_PHONE]');
     },
 
     getElementByTag(tag) {
