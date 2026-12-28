@@ -578,6 +578,19 @@ async function run() {
     const deepFound = diSandbox.window.__AutoBrowserDOM.querySelectorAllDeep('button');
     assert(deepFound.includes(shadowBtn), 'dom-indexer querySelectorAllDeep finds buttons inside open Shadow DOM');
 
+    // --- 14. sendCDPText preserves newlines & unescapes literal \\n for Monaco/Colab ---
+    mock.resetCalls();
+    const engineMono = new AgentEngine();
+    engineMono.status = 'running';
+    engineMono.abortController = new AbortController();
+    await engineMono.sendCDPText(101, 'def is_prime(n):\\n    return True\\nprint(is_prime(7))', false, { preserveNewlines: true });
+    const inserted = mock.calls.debuggerSendCommand.find(c => c.method === 'Input.insertText')?.params?.text || '';
+    assert(
+      inserted.includes('\n    return True\nprint(is_prime(7))'),
+      `sendCDPText preserves real newlines & indentation for Monaco (got: ${JSON.stringify(inserted)})`
+    );
+    await engineMono.detachCDP(101);
+
     // --- 8. Non-navigation goal on chrome://extensions fails immediately on Step 1 (no pointless retry) ---
     mock.addTab({ id: 304, windowId: 1, url: 'chrome://extensions/', title: 'Extensions', active: true });
     const engineRestricted = new AgentEngine();

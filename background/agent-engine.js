@@ -951,24 +951,18 @@ export class AgentEngine {
   async sendCDPText(tabId, text, pressEnter = false, options = {}) {
     if (!tabId || !devToolsBridge.isCdpAvailable) return;
     try {
-      if (options.preserveNewlines && text.includes('\n')) {
-        const lines = text.split(/\r?\n/);
-        for (let i = 0; i < lines.length; i++) {
-          if (lines[i].length > 0) {
-            await devToolsBridge.sendCommand(tabId, "Input.insertText", { text: lines[i] });
-          }
-          if (i < lines.length - 1) {
-            await this.sendCDPEnter(tabId);
-          }
-          await this.abortableSleep(20);
-        }
-      } else {
-        const chunkSize = 400;
-        for (let i = 0; i < text.length; i += chunkSize) {
-          const chunk = text.slice(i, i + chunkSize);
-          await devToolsBridge.sendCommand(tabId, "Input.insertText", { text: chunk });
-          await this.abortableSleep(30);
-        }
+      // Unescape literal "\\n" sequences that LLMs sometimes emit inside JSON strings
+      const normalized = options.preserveNewlines
+        ? String(text).replace(/\\r\\n|\\n/g, '\n').replace(/\\t/g, '    ')
+        : String(text);
+
+      // Sending the full string (with real \n) to Input.insertText inserts exact newlines
+      // and 4-space indentation into Monaco without triggering double auto-indent.
+      const chunkSize = 800;
+      for (let i = 0; i < normalized.length; i += chunkSize) {
+        const chunk = normalized.slice(i, i + chunkSize);
+        await devToolsBridge.sendCommand(tabId, "Input.insertText", { text: chunk });
+        await this.abortableSleep(20);
       }
       if (pressEnter) {
         await this.sendCDPEnter(tabId);
@@ -982,7 +976,7 @@ export class AgentEngine {
     if (!tabId || !devToolsBridge.isCdpAvailable) return;
     try {
       await devToolsBridge.sendCommand(tabId, "Input.dispatchKeyEvent", {
-        type: "rawKeyDown",
+        type: "keyDown",
         windowsVirtualKeyCode: 13,
         nativeVirtualKeyCode: 13,
         macCharCode: 13,
@@ -997,8 +991,6 @@ export class AgentEngine {
         windowsVirtualKeyCode: 13,
         nativeVirtualKeyCode: 13,
         macCharCode: 13,
-        unmodifiedText: "\r",
-        text: "\r",
         key: "Enter",
         code: "Enter"
       });
