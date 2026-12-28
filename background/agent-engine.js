@@ -29,6 +29,8 @@ export class AgentEngine {
     this.lastSanitizedPreview = null;
     this.pendingHumanConfirmation = null;
     this._loopActive = false;
+    this.localTokenVault = {};
+    this.cloudGoal = '';
   }
 
   subscribe(callback) {
@@ -88,8 +90,14 @@ export class AgentEngine {
     const activeTab = await this.getActiveTab().catch(() => null);
     const initialUrl = activeTab?.url || '';
 
-    // Antigravity Decomposition & Structured Roadmap Planning
-    this.plan = TaskPlanner.decomposeGoal(goal, initialUrl);
+    // Reversible local PII tokenization so user-supplied emails/phones/IDs stay on-device
+    // while the cloud LLM sees [REDACTED_EMAIL_1] placeholders (0 raw PII leaves browser)
+    const { tokenizedText: cloudGoal, vault: tokenVault } = privacyFirewall.tokenizeGoalForCloud(goal);
+    this.localTokenVault = tokenVault;
+    this.cloudGoal = cloudGoal;
+
+    // Antigravity Decomposition & Structured Roadmap Planning using tokenized goal (0 raw PII in plan prompt)
+    this.plan = TaskPlanner.decomposeGoal(cloudGoal, initialUrl);
     this.planProgress = TaskPlanner.updateMilestoneProgress(this.plan, initialUrl, []);
 
     this.currentTask = {
@@ -382,8 +390,9 @@ export class AgentEngine {
         // ==========================================
         // 4. FIREWALL: Outbound Zero-Raw-PII Gatekeeper
         // ==========================================
+        const outboundGoal = this.cloudGoal || this.currentTask.goal;
         const firewallCheck = privacyFirewall.inspectOutboundPayload({
-          prompt: this.currentTask.goal,
+          prompt: outboundGoal,
           imageBase64: sanitizedScreenshot,
           tags: sanitizedTags,
           history: sanitizedHistory,
@@ -400,7 +409,7 @@ export class AgentEngine {
         // ==========================================
         performanceMonitor.startTimer(stepId, 'encryption');
         const encryptedEnvelope = await cryptoService.encryptPayload({
-          goal: this.currentTask.goal,
+          goal: outboundGoal,
           step: this.stepCount,
           tags: sanitizedTags,
           url: tab.url,
@@ -430,13 +439,13 @@ export class AgentEngine {
           aiResponse = this.runLocalOfflineReasoner(this.currentTask.goal, sanitizedTags, ocrBlocks, tab);
           await new Promise(r => setTimeout(r, 600));
         } else {
-          // Remote VLM Reasoner with Sanitized Visual & Structured Tokens + Redacted History
+          // Remote VLM Reasoner receives tokenized goal (0 raw PII) + sanitized tags/history
           aiResponse = await LLMProviderManager.queryModel({
             provider: this.currentTask.provider,
             apiKey: this.currentTask.apiKey,
             model: this.currentTask.model,
             customEndpoint: this.currentTask.customEndpoint,
-            goal: this.currentTask.goal,
+            goal: outboundGoal,
             step: this.stepCount,
             history: sanitizedHistory,
             url: tab.url,
@@ -616,7 +625,11 @@ export class AgentEngine {
         // Capture pre-action state for verification
         await this.sendTabMessage(this.activeTabId, { action: 'CAPTURE_PRE_STATE' });
 
-        const actuationResult = await this.executeAction(aiResponse, tab);
+        // Restore local vault tokens ONLY at the last moment for on-device DOM actuation
+        const localAction = (aiResponse.action === 'type' && typeof aiResponse.value === 'string')
+          ? { ...aiResponse, value: privacyFirewall.detokenizeValue(aiResponse.value, this.localTokenVault) }
+          : aiResponse;
+        const actuationResult = await this.executeAction(localAction, tab);
         stepRecord.actuationResult = actuationResult;
         performanceMonitor.endTimer(stepId, 'actuation');
 
@@ -664,7 +677,8 @@ export class AgentEngine {
         if (this.currentTask) this.currentTask.steps.push(stepRecord);
         this.notify('step_error', { step: this.stepCount, error: stepError.message });
 
-        const isFatalProviderError = stepError?.status === 401 || stepError?.status === 403 || stepError?.status === 404;
+        const isFirewallViolation = /Privacy Firewall Violation/i.test(stepError?.message || '');
+        const isFatalProviderError = stepError?.status === 401 || stepError?.status === 403 || stepError?.status === 404 || isFirewallViolation;
         if (isFatalProviderError || this.history.filter(h => h.status === 'error').length >= 2) {
           this.status = 'error';
           this.notify('task_error', { error: isFatalProviderError ? stepError.message : `Encountered consecutive errors: ${stepError.message}` });
@@ -946,6 +960,8 @@ export class AgentEngine {
     this.status = 'idle';
     this.isPaused = false;
     this.pendingHumanConfirmation = null;
+    this.localTokenVault = {};
+    this.cloudGoal = '';
     if (this.abortController) {
       this.abortController.abort();
     }

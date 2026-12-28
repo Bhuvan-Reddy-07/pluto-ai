@@ -190,6 +190,25 @@ async function run() {
     );
   }
 
+  // --- 5. Reversible Local Token Vault for user-supplied PII in goal ---
+  const rawGoal = 'open the gmail compose the mail as subject completed to person bhuvan cc seshank.24mis7354@vitapstudent.ac.in';
+  const { tokenizedText, vault } = fw.tokenizeGoalForCloud(rawGoal);
+  assert(!tokenizedText.includes('seshank.24mis7354@vitapstudent.ac.in'), 'tokenizeGoalForCloud removes raw email from cloud goal');
+  assert(tokenizedText.includes('[REDACTED_EMAIL_1]'), 'tokenizeGoalForCloud substitutes deterministic [REDACTED_EMAIL_1] token');
+  const vaultPass = fw.inspectOutboundPayload({
+    prompt: tokenizedText,
+    imageBase64: 'data:image/png;base64,AAAA',
+    tags: [],
+    history: [],
+    piiEntities: [],
+    mode: 'cloud'
+  });
+  assert(vaultPass.allowed === true && vaultPass.rawPiiTransmitted === 0, 'Tokenized user goal passes PrivacyFirewall with 0 raw PII');
+  assert(
+    fw.detokenizeValue('[REDACTED_EMAIL_1]', vault) === 'seshank.24mis7354@vitapstudent.ac.in',
+    'detokenizeValue restores exact raw email locally on-device for DOM typing'
+  );
+
   console.log(`\nGoal 1 Summary: ${passed} passed, ${failed} failed.`);
   if (failed > 0) process.exit(1);
 }

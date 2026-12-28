@@ -176,8 +176,16 @@ export class TaskPlanner {
           status: isComposeOpen ? "completed" : "pending"
         });
 
-        const toMatch = rawGoal.match(/\b(?:mail|email|send|message)\s+(?:to\s+)?([a-zA-Z0-9._%+-]+(?:@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})?)/i);
-        const recipientHint = toMatch && !/^(a|an|the|my|new)$/i.test(toMatch[1]) ? toMatch[1] : '';
+        // Require explicit "to <person|recipient>" or direct email address; ignore filler like "mail as subject"
+        const stopWords = /^(a|an|the|my|new|as|with|about|subject|body|context|this|that|person|someone|him|her|them|it)$/i;
+        const toPersonMatch = rawGoal.match(/\bto\s+(?:person\s+)?([a-zA-Z0-9._%+-]+(?:@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})?)/i);
+        const directEmailMatch = rawGoal.match(/\b([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\b/);
+        let recipientHint = '';
+        if (toPersonMatch && toPersonMatch[1] && !stopWords.test(toPersonMatch[1])) {
+          recipientHint = toPersonMatch[1];
+        } else if (directEmailMatch && directEmailMatch[1]) {
+          recipientHint = directEmailMatch[1];
+        }
 
         milestones.push({
           id: milestoneId++,

@@ -48,6 +48,65 @@ export class PrivacyFirewall {
   }
 
   /**
+   * Reversible on-device tokenization for user-supplied PII in task goals.
+   * Replaces raw PII with [REDACTED_<TYPE>_<N>] tokens before leaving the device,
+   * storing the mapping ONLY in an ephemeral in-memory vault for local actuation.
+   */
+  tokenizeGoalForCloud(rawGoal = '') {
+    const vault = {};
+    if (!rawGoal || typeof rawGoal !== 'string') {
+      return { tokenizedText: '', vault };
+    }
+
+    let tokenizedText = rawGoal;
+    const counters = {};
+    const rules = [
+      ['JWT', /eyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}/g],
+      ['API_KEY', /\bAIza[0-9A-Za-z-_]{30,40}\b/g],
+      ['API_KEY', /\bsk-[a-zA-Z0-9_-]{20,}\b/g],
+      ['CARD', /\b(?:\d{4}[-\s]?){3}\d{4}\b/g],
+      ['AADHAAR', /\b\d{4}\s\d{4}\s\d{4}\b/g],
+      ['SSN', /\b\d{3}-\d{2}-\d{4}\b/g],
+      ['PAN', /\b[A-Z]{5}[0-9]{4}[A-Z]{1}\b/g],
+      ['EMAIL', /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g],
+      ['PHONE', /(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}/g]
+    ];
+
+    for (const [label, regex] of rules) {
+      tokenizedText = tokenizedText.replace(regex, (match) => {
+        if (match.includes('example.com') || match.includes('000-00-0000')) {
+          return match;
+        }
+        // Reuse token if same exact value appears twice in the goal
+        const existingToken = Object.keys(vault).find(k => vault[k] === match);
+        if (existingToken) return existingToken;
+
+        counters[label] = (counters[label] || 0) + 1;
+        const token = `[REDACTED_${label}_${counters[label]}]`;
+        vault[token] = match;
+        return token;
+      });
+    }
+
+    return { tokenizedText, vault };
+  }
+
+  /**
+   * Restores local vault tokens right before DOM actuation on-device.
+   * Never call this for outbound LLM payloads or history logs.
+   */
+  detokenizeValue(value, vault = {}) {
+    if (typeof value !== 'string' || !value || !vault) return value;
+    let out = value;
+    for (const [token, rawVal] of Object.entries(vault)) {
+      if (out.includes(token)) {
+        out = out.split(token).join(rawVal);
+      }
+    }
+    return out;
+  }
+
+  /**
    * Redacts sensitive values before storing in LLM-facing step history
    */
   redactValueForHistory(value, targetTagMeta = null) {

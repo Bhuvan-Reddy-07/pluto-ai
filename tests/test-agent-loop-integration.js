@@ -363,6 +363,81 @@ async function run() {
     assert(gmailAfterFill.plan.find(m => m.type === 'gmail_recipient')?.status === 'completed', 'gmail_recipient completes after typing "bhuvan"');
     assert(gmailAfterFill.plan.find(m => m.type === 'gmail_body')?.status === 'completed', 'gmail_body completes after typing message body');
 
+    // --- 9b. User goal with "mail as subject ... to person bhuvan ... cc <email>" ---
+    const ccEmail = 'seshank.24mis7354@vitapstudent.ac.in';
+    const complexGmailGoal = `open the gmail compose the mail as subject completed and context pluto working is getting enhanced to person bhuvan name mail in the recent select cc ${ccEmail}`;
+    const complexGmailPlan = TaskPlanner.decomposeGoal(complexGmailGoal, 'chrome://extensions/');
+    assert(
+      complexGmailPlan.find(m => m.type === 'gmail_recipient')?.recipientHint === 'bhuvan',
+      `Gmail recipientHint extracts "bhuvan" instead of "as" (got: ${complexGmailPlan.find(m => m.type === 'gmail_recipient')?.recipientHint})`
+    );
+
+    // Verify end-to-end token vault: raw email never hits fetch(), but IS typed into local DOM
+    mock.addTab({ id: 306, windowId: 1, url: 'https://mail.google.com/mail/u/0/#inbox?compose=new', title: 'Gmail', active: true });
+    let capturedCloudBody = '';
+    let localTypedValue = '';
+    mock.setTabMessageHandler(async (tabId, msg) => {
+      if (msg.action === 'RUN_LOCAL_PERCEPTION') {
+        return {
+          perception: {
+            dom: { tags: [{ tag: '5', tagName: 'INPUT', ariaLabel: 'Cc recipients', type: 'text' }] },
+            ocr: { blocks: [] },
+            pii: { entities: [], totalDetected: 0, summaryByType: {} }
+          }
+        };
+      }
+      if (msg.action === 'SANITIZE_CONTEXT') {
+        return { success: true, sanitized: { sanitizedScreenshot: msg.payload.screenshotDataUrl, sanitizedTags: msg.payload.domTags, redactionMode: 'blur' } };
+      }
+      if (msg.action === 'EXECUTE_DOM_ACTION' && msg.payload?.actionType === 'type') {
+        localTypedValue = msg.payload.value;
+        return { result: { success: true, typedTag: msg.payload.targetTag } };
+      }
+      if (msg.action === 'CAPTURE_PRE_STATE') return { preState: {} };
+      if (msg.action === 'VERIFY_EXECUTION') return { verification: { verified: true, status: 'VERIFIED_SUCCESS' } };
+      return { success: true };
+    });
+    let vaultStep = 0;
+    globalThis.fetch = async (url, opts) => {
+      capturedCloudBody += String(opts?.body || '');
+      vaultStep++;
+      if (vaultStep === 1) {
+        return {
+          ok: true, status: 200,
+          async json() {
+            return {
+              candidates: [{ content: { parts: [{ text: JSON.stringify({ thought: 'Typing CC email token', action: 'type', target_tag: '5', value: '[REDACTED_EMAIL_1]', press_enter: true }) }] } }]
+            };
+          }
+        };
+      }
+      return {
+        ok: true, status: 200,
+        async json() {
+          return {
+            candidates: [{ content: { parts: [{ text: JSON.stringify({ thought: 'Done', action: 'finish', final_summary: 'done' }) }] } }]
+          };
+        }
+      };
+    };
+    const engineVault = new AgentEngine();
+    await engineVault.startTask({
+      goal: complexGmailGoal,
+      tabId: 306,
+      provider: 'gemini',
+      apiKey: 'fake',
+      model: 'gemini-3.5-flash-lite',
+      stepDelay: 10
+    });
+    const vDeadline = Date.now() + 4000;
+    while (Date.now() < vDeadline && !localTypedValue) {
+      await new Promise(r => setTimeout(r, 100));
+    }
+    assert(!capturedCloudBody.includes(ccEmail), 'Raw CC email NEVER leaves browser in cloud LLM request');
+    assert(capturedCloudBody.includes('[REDACTED_EMAIL_1]'), 'Cloud LLM receives [REDACTED_EMAIL_1] token instead of raw email');
+    assert(localTypedValue === ccEmail, `Local DOM actuator detokenizes and types exact CC email (got: ${localTypedValue})`);
+    await engineVault.stopTask('test done');
+
     // --- 8. Non-navigation goal on chrome://extensions fails immediately on Step 1 (no pointless retry) ---
     mock.addTab({ id: 304, windowId: 1, url: 'chrome://extensions/', title: 'Extensions', active: true });
     const engineRestricted = new AgentEngine();

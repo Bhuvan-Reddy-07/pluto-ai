@@ -42,7 +42,8 @@ CRITICAL MULTI-STEP EXECUTION RULES:
 8. If the page is still loading or dynamic results are pending, use action "wait" with value "2000".
 9. To comment on YouTube: (a) scroll down if needed so "Add a comment..." is visible, (b) click the "Add a comment..." box, (c) type the exact comment text, (d) click the "Comment" submit button.
 10. Output "target_tag" as the bare number string (e.g. "4", NOT "TAG_4").
-11. Never output extra text outside the JSON object. Output ONLY valid raw JSON.`;
+11. If the user's goal contains a privacy token such as [REDACTED_EMAIL_1], [REDACTED_PHONE_1], or [REDACTED_CARD_1], pass that EXACT token string in "value" when typing it into the corresponding field—it is restored locally on-device without leaking to the cloud.
+12. Never output extra text outside the JSON object. Output ONLY valid raw JSON.`;
 
   /**
    * Helper: extracts MIME type and stripped base64 from a data URI
