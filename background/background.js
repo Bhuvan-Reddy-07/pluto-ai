@@ -187,7 +187,8 @@ async function handleMessageAsync(action, payload = {}, sender) {
         maxSteps: parseInt(settings.maxSteps, 10) || 25,
         stepDelay: parseInt(settings.stepDelay, 10) || 350,
         privacyMode: payload.privacyMode || settings.privacyMode || 'cloud',
-        redactionMode: payload.redactionMode || settings.redactionMode || 'blur'
+        redactionMode: payload.redactionMode || settings.redactionMode || 'blur',
+        requireSensitiveConfirm: settings.requireSensitiveConfirm !== false
       });
 
       return { task };

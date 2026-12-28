@@ -85,8 +85,20 @@ export class ActionValidator {
       };
     }
 
-    // 2. Terminal & Information Actions
-    if (['finish', 'ask_user', 'wait', 'extract', 'screenshot', 'inspect_console_logs', 'inspect_network_activity', 'wait_for_network_idle', 'emulate_device', 'get_performance_insights', 'handle_dialog', 'evaluate_script'].includes(actionType)) {
+    // 2. High-risk script execution always gated by Human-in-the-Loop when confirmation enabled
+    if (actionType === 'evaluate_script') {
+      return {
+        valid: true,
+        actionType,
+        requiresHumanConfirmation: Boolean(requireConfirmationForSensitive),
+        riskLevel: 'HIGH',
+        confirmationReason: 'Arbitrary JavaScript evaluation requested on the active page.',
+        confidence: 0.7
+      };
+    }
+
+    // 3. Terminal & Information Actions
+    if (['finish', 'ask_user', 'wait', 'extract', 'screenshot', 'inspect_console_logs', 'inspect_network_activity', 'wait_for_network_idle', 'emulate_device', 'get_performance_insights', 'handle_dialog'].includes(actionType)) {
       return {
         valid: true,
         actionType,

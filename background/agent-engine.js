@@ -25,8 +25,10 @@ export class AgentEngine {
     this.abortController = null;
     this.privacyMode = 'cloud'; // 'cloud' (sanitized remote) | 'offline' (on-device only)
     this.redactionMode = 'blur'; // 'blur' | 'blackout' | 'mask'
+    this.requireSensitiveConfirm = true;
     this.lastSanitizedPreview = null;
     this.pendingHumanConfirmation = null;
+    this._loopActive = false;
   }
 
   subscribe(callback) {
@@ -74,7 +76,8 @@ export class AgentEngine {
     maxSteps = 25,
     stepDelay = 1200,
     privacyMode = 'cloud',
-    redactionMode = 'blur'
+    redactionMode = 'blur',
+    requireSensitiveConfirm = true
   }) {
     if (this.status === 'running') {
       await this.stopTask("Interrupting previous task for new task.");
@@ -106,6 +109,7 @@ export class AgentEngine {
     this.stepDelayMs = stepDelay;
     this.privacyMode = privacyMode;
     this.redactionMode = redactionMode;
+    this.requireSensitiveConfirm = requireSensitiveConfirm !== false;
     this.stepCount = 0;
     this.history = [];
     this.status = 'running';
@@ -419,12 +423,28 @@ export class AgentEngine {
         // ==========================================
         performanceMonitor.startTimer(stepId, 'validation');
         const validation = actionValidator.validate(aiResponse, sanitizedTags, {
-          requireConfirmationForSensitive: false
+          requireConfirmationForSensitive: this.requireSensitiveConfirm
         });
         performanceMonitor.endTimer(stepId, 'validation');
 
         if (!validation.valid) {
           throw new Error(`Action validation failed: ${validation.error}`);
+        }
+
+        // Interactive user question pauses loop cleanly without invoking actuator
+        if (aiResponse.action === 'ask_user') {
+          this.isPaused = true;
+          this.status = 'paused';
+          this.history.push(stepRecord);
+          this.currentTask.steps.push(stepRecord);
+          this.pendingHumanConfirmation = {
+            stepId,
+            action: aiResponse,
+            reason: aiResponse.user_question || aiResponse.thought || 'Agent needs user input to continue.',
+            isQuestion: true
+          };
+          this.notify('human_confirmation_required', this.pendingHumanConfirmation);
+          break;
         }
 
         // Human-in-the-Loop Interception
@@ -533,8 +553,26 @@ export class AgentEngine {
     this.status = 'running';
 
     const tab = await this.getActiveTab();
-    await this.executeAction(action, tab);
-    this.runAgentLoop(); // Resume loop
+    if (action?.action !== 'ask_user') {
+      await this.executeAction(action, tab);
+      this.history.push({
+        step: this.stepCount,
+        timestamp: Date.now(),
+        status: 'confirmed',
+        thought: action.thought || 'Confirmed by user.',
+        action: action.action,
+        target_tag: action.target_tag,
+        value: action.value,
+        redactedValue: privacyFirewall.redactValueForHistory(action.value)
+      });
+    }
+    if (!this._loopActive) {
+      this.runAgentLoop().catch(err => {
+        console.error('Agent loop resume failed:', err);
+        this.status = 'error';
+        this.notify('task_error', { error: err.message });
+      });
+    }
   }
 
   async executeAction(aiAction, tab) {
