@@ -28,7 +28,7 @@
           confidence: 0.93
         },
         phone: {
-          regex: /(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b|(?:\+91[\s-]?)?[6-9]\d{9}\b/g,
+          regex: /(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b|(?:\+91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}\b/g,
           type: 'PHONE_NUMBER',
           confidence: 0.94
         },
@@ -243,6 +243,9 @@
           this.scanTextString(attrText, el, scrollX, scrollY, rect, addEntity, `pii_attr_${index + 1}`);
         }
 
+        // Skip header cells (<th>) so column titles like "ACCOUNT BALANCE" are never tagged as PII
+        if (el.tagName && el.tagName.toUpperCase() === 'TH') return;
+
         // Check inner text of table cells
         const inner = (el.innerText || el.textContent || '').trim();
         if (inner && inner.length >= 3 && inner.length < 500) {
@@ -255,17 +258,19 @@
             }
           } catch (e) {}
 
-          const isIdentifierCol = colHeader.includes('identifier') || colHeader.includes('email') || colHeader.includes('user') || colHeader.includes('account');
-          const isUidCol = colHeader.includes('uid') || colHeader.includes('user id') || colHeader.includes('key');
+          const isFinancialCol = colHeader.includes('balance') || colHeader.includes('amount') || colHeader.includes('salary');
+          const isIdentifierCol = !isFinancialCol && (colHeader.includes('identifier') || colHeader.includes('email') || colHeader.includes('user'));
+          const isUidCol = colHeader.includes('uid') || colHeader.includes('user id') || colHeader.includes('api key');
 
-          // Detect Firebase/Cloud identifiers or truncated emails like "pranavredd..." or "labour12@g..." or "yb272QUfxwPir..."
-          if (/\b[a-zA-Z0-9._%+-]{4,}\.\.\./.test(inner) || (isIdentifierCol && inner.length >= 4) || (isUidCol && inner.length >= 8) || /^[a-zA-Z0-9_-]{18,40}$/.test(inner)) {
-            const isEmail = inner.includes('@') || isIdentifierCol;
-            const isUid = isUidCol || /^[a-zA-Z0-9_-]{18,40}$/.test(inner) || (/^[a-zA-Z0-9_-]{10,}\.\.\./.test(inner) && !inner.includes('@'));
+          const looksLikeCurrency = /^\$?\s?[\d,]+(?:\.\d{2})?$/.test(inner) || /^[₹€£]\s?[\d,]+(?:\.\d{2})?$/.test(inner);
+          const looksLikeTruncatedToken = /\b(?=[a-zA-Z0-9._%+-]*[\d@])[a-zA-Z0-9._%+-]{6,}\.\.\./.test(inner);
+          const looksLikeUid = /^(?=[a-zA-Z0-9_-]*[A-Za-z])(?=[a-zA-Z0-9_-]*\d)[a-zA-Z0-9_-]{18,40}$/.test(inner);
 
+          if ((isFinancialCol && looksLikeCurrency) || looksLikeTruncatedToken || (isIdentifierCol && inner.length >= 4) || (isUidCol && inner.length >= 8) || looksLikeUid) {
             let entityType = 'IDENTIFIER';
-            if (isEmail) entityType = inner.includes('...') ? 'EMAIL_TRUNCATED' : 'EMAIL';
-            else if (isUid) entityType = inner.includes('...') ? 'USER_UID_TRUNCATED' : 'USER_UID';
+            if (isFinancialCol && looksLikeCurrency) entityType = 'FINANCIAL_AMOUNT';
+            else if (inner.includes('@') || isIdentifierCol) entityType = inner.includes('...') ? 'EMAIL_TRUNCATED' : 'EMAIL';
+            else if (isUidCol || looksLikeUid || (looksLikeTruncatedToken && !inner.includes('@'))) entityType = inner.includes('...') ? 'USER_UID_TRUNCATED' : 'USER_UID';
 
             addEntity({
               id: `pii_cell_${index + 1}`,

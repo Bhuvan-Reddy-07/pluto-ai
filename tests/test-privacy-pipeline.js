@@ -228,6 +228,10 @@ async function run() {
   cvvRegex.lastIndex = 0;
   assert(cvvRegex.test('CVV: 782'), 'CVV regex still catches explicit "CVV: 782"');
 
+  const phoneRegex = piiSandbox.window.__PLUTO__.piiDetector.patterns.phone.regex;
+  phoneRegex.lastIndex = 0;
+  assert(phoneRegex.test('+91 98765 43210'), 'Phone regex catches spaced Indian format "+91 98765 43210"');
+
   console.log(`\nGoal 1 Summary: ${passed} passed, ${failed} failed.`);
   if (failed > 0) process.exit(1);
 }
