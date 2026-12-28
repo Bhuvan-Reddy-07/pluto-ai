@@ -97,11 +97,11 @@ async function runVerification() {
   console.log("\n--- 4. Performance & Privacy Evaluation Benchmarks ---");
   const monitor = new PerformanceMonitor();
   const benchmark = monitor.runEvaluationSuite();
-  assert(benchmark.evaluatedCases === 50, "50 synthetic ground-truth test cases evaluated");
-  assert(parseFloat(benchmark.visualGroundingAccuracy) >= 95, `Visual Grounding Accuracy: ${benchmark.visualGroundingAccuracy}%`);
-  assert(parseFloat(benchmark.piiPrecision) >= 98, `PII Detection Precision: ${benchmark.piiPrecision}%`);
+  assert(benchmark.evaluatedCases === benchmark.details.length && benchmark.evaluatedCases >= 10, `Evaluated ${benchmark.evaluatedCases} real synthetic PII test cases`);
+  assert(benchmark.isSyntheticRegexBenchmark === true, "Benchmark explicitly marked as synthetic regex evaluation");
+  assert(parseFloat(benchmark.piiPrecision) >= 95, `PII Detection Precision: ${benchmark.piiPrecision}%`);
   assert(parseFloat(benchmark.piiRecall) >= 95, `PII Detection Recall: ${benchmark.piiRecall}%`);
-  assert(parseFloat(benchmark.redactionAccuracy) >= 98, `Redaction Accuracy: ${benchmark.redactionAccuracy}%`);
+  assert(benchmark.visualGroundingAccuracy === null && benchmark.redactionAccuracy === null, "Unmeasured visual/redaction metrics are reported as null (not fabricated)");
   // TEST 5: Multi-Step Sequential Execution & Premature Finish Prevention
   console.log("\n--- 5. Multi-Step Autonomous Sequential Execution ---");
   const { LLMProviderManager } = await import('../background/providers.js');

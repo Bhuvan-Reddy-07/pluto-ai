@@ -25,8 +25,12 @@ export class AgentEngine {
     this.abortController = null;
     this.privacyMode = 'cloud'; // 'cloud' (sanitized remote) | 'offline' (on-device only)
     this.redactionMode = 'blur'; // 'blur' | 'blackout' | 'mask'
+    this.requireSensitiveConfirm = true;
     this.lastSanitizedPreview = null;
     this.pendingHumanConfirmation = null;
+    this._loopActive = false;
+    this.localTokenVault = {};
+    this.cloudGoal = '';
   }
 
   subscribe(callback) {
@@ -74,17 +78,26 @@ export class AgentEngine {
     maxSteps = 25,
     stepDelay = 1200,
     privacyMode = 'cloud',
-    redactionMode = 'blur'
+    redactionMode = 'blur',
+    requireSensitiveConfirm = true
   }) {
     if (this.status === 'running') {
       await this.stopTask("Interrupting previous task for new task.");
     }
 
+    // Set activeTabId BEFORE querying tab metadata so plan matches the intended tab
+    this.activeTabId = tabId || null;
     const activeTab = await this.getActiveTab().catch(() => null);
     const initialUrl = activeTab?.url || '';
 
-    // Antigravity Decomposition & Structured Roadmap Planning
-    this.plan = TaskPlanner.decomposeGoal(goal, initialUrl);
+    // Reversible local PII tokenization so user-supplied emails/phones/IDs stay on-device
+    // while the cloud LLM sees [REDACTED_EMAIL_1] placeholders (0 raw PII leaves browser)
+    const { tokenizedText: cloudGoal, vault: tokenVault } = privacyFirewall.tokenizeGoalForCloud(goal);
+    this.localTokenVault = tokenVault;
+    this.cloudGoal = cloudGoal;
+
+    // Antigravity Decomposition & Structured Roadmap Planning using tokenized goal (0 raw PII in plan prompt)
+    this.plan = TaskPlanner.decomposeGoal(cloudGoal, initialUrl);
     this.planProgress = TaskPlanner.updateMilestoneProgress(this.plan, initialUrl, []);
 
     this.currentTask = {
@@ -101,11 +114,12 @@ export class AgentEngine {
       steps: []
     };
 
-    this.activeTabId = tabId;
+    this.activeTabId = tabId || activeTab?.id || null;
     this.maxSteps = maxSteps;
     this.stepDelayMs = stepDelay;
     this.privacyMode = privacyMode;
     this.redactionMode = redactionMode;
+    this.requireSensitiveConfirm = requireSensitiveConfirm !== false;
     this.stepCount = 0;
     this.history = [];
     this.status = 'running';
@@ -152,13 +166,54 @@ export class AgentEngine {
   }
 
   /**
+   * Abort-aware sleep helper so Stop cancels pacing & wait steps immediately
+   */
+  abortableSleep(ms) {
+    return new Promise((resolve) => {
+      const signal = this.abortController?.signal;
+      if (signal?.aborted || this.status !== 'running') {
+        resolve();
+        return;
+      }
+      const timer = setTimeout(() => {
+        if (signal) signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, Math.max(0, ms));
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
+  /**
+   * Detects when the agent repeats the exact same action on the same target/URL 3 times
+   */
+  isStuckInLoop(actionObj, currentUrl) {
+    if (!actionObj || ['wait', 'scroll', 'finish', 'ask_user'].includes(actionObj.action)) {
+      return false;
+    }
+    const sig = `${actionObj.action}|${String(actionObj.target_tag || '').replace(/^TAG_/i, '')}|${currentUrl || ''}`;
+    const recent = this.history.slice(-2);
+    if (recent.length < 2) return false;
+    return recent.every(h => {
+      const hSig = `${h.action}|${String(h.target_tag || '').replace(/^TAG_/i, '')}|${h.url || ''}`;
+      return hSig === sig;
+    });
+  }
+
+  /**
    * Main Privacy-Preserving Agent Loop
    * PERCEIVE → DETECT → REDACT → FIREWALL → ENCRYPT → REASON → VALIDATE → ACT → VERIFY
    */
   async runAgentLoop() {
-    while (this.status === 'running') {
+    if (this._loopActive) return;
+    this._loopActive = true;
+    try {
+    while (this.status === 'running' && !this.abortController?.signal?.aborted) {
       if (this.isPaused) {
-        await new Promise(r => setTimeout(r, 400));
+        await this.abortableSleep(250);
         continue;
       }
 
@@ -195,8 +250,55 @@ export class AgentEngine {
           this.currentTask.title = tab.title || '';
         }
 
-        if (tab.url && (tab.url.startsWith('chrome://') || tab.url.startsWith('edge://') || tab.url.startsWith('about:') || tab.url.startsWith('chrome-extension://'))) {
-          throw new Error("Browser security restricts automated script execution on internal chrome:// pages. Please switch to any standard web page (or Google Search / demo) and try again.");
+        const isRestrictedPage = tab.url && (
+          tab.url.startsWith('chrome://') ||
+          tab.url.startsWith('edge://') ||
+          tab.url.startsWith('about:') ||
+          tab.url.startsWith('chrome-extension://')
+        );
+        if (isRestrictedPage) {
+          // If the plan starts with a navigation milestone (e.g. "open youtube"), navigate directly
+          // without needing content scripts or screenshots on the restricted page!
+          const pendingNav = this.plan && this.plan.find(m => m.type === 'navigate' && m.status !== 'completed' && m.targetUrl);
+          if (pendingNav) {
+            const targetUrl = pendingNav.targetUrl;
+            this.notify('step_start', { step: this.stepCount });
+            stepRecord.action = 'navigate';
+            stepRecord.value = targetUrl;
+            stepRecord.redactedValue = targetUrl;
+            stepRecord.url = tab.url;
+            stepRecord.thought = `Leaving restricted page (${tab.url}) and navigating directly to ${targetUrl}.`;
+            this.notify('step_reasoned', {
+              step: this.stepCount,
+              aiResponse: { thought: stepRecord.thought, action: 'navigate', value: targetUrl }
+            });
+            await this.executeAction({ action: 'navigate', value: targetUrl }, tab);
+            pendingNav.status = 'completed';
+            stepRecord.status = 'completed';
+            stepRecord.verification = {
+              verified: true,
+              status: 'VERIFIED_SUCCESS',
+              confidence: 0.99,
+              explanation: `Navigated directly from ${tab.url} to ${targetUrl}.`
+            };
+            this.notify('step_verified', { step: this.stepCount, verification: stepRecord.verification });
+            this.history.push(stepRecord);
+            if (this.currentTask) this.currentTask.steps.push(stepRecord);
+            this.planProgress = TaskPlanner.updateMilestoneProgress(this.plan, targetUrl, this.history);
+            this.notify('plan_updated', { plan: this.plan, planProgress: this.planProgress });
+            await this.abortableSleep(400);
+            continue;
+          }
+
+          // No destination URL to navigate to — fail immediately instead of retrying a browser restriction
+          const restrictedMsg = "Browser security restricts automated script execution on internal chrome:// pages. Please switch to any standard web page (or start your goal with 'open <site>') and try again.";
+          stepRecord.status = 'error';
+          stepRecord.error = restrictedMsg;
+          this.history.push(stepRecord);
+          this.status = 'error';
+          this.notify('step_error', { step: this.stepCount, error: restrictedMsg });
+          this.notify('task_error', { error: restrictedMsg });
+          break;
         }
 
         this.notify('step_start', { step: this.stepCount });
@@ -273,13 +375,27 @@ export class AgentEngine {
           preview: this.lastSanitizedPreview
         });
 
+        // Build redacted history view so raw secrets from prior steps never leave the browser
+        const sanitizedHistory = this.history.map(h => ({
+          step: h.step,
+          action: h.action,
+          target_tag: h.target_tag,
+          targetLabel: h.targetLabel || '',
+          url: h.url || '',
+          value: h.redactedValue !== undefined ? h.redactedValue : privacyFirewall.redactValueForHistory(h.value),
+          thought: privacyFirewall.redactValueForHistory(h.thought),
+          status: h.status
+        }));
+
         // ==========================================
         // 4. FIREWALL: Outbound Zero-Raw-PII Gatekeeper
         // ==========================================
+        const outboundGoal = this.cloudGoal || this.currentTask.goal;
         const firewallCheck = privacyFirewall.inspectOutboundPayload({
-          prompt: this.currentTask.goal,
+          prompt: outboundGoal,
           imageBase64: sanitizedScreenshot,
           tags: sanitizedTags,
+          history: sanitizedHistory,
           piiEntities,
           mode: this.privacyMode
         });
@@ -289,16 +405,18 @@ export class AgentEngine {
         }
 
         // ==========================================
-        // 5. ENCRYPT: Web Crypto AES-GCM Payload Packaging
+        // 5. INTEGRITY: Local Audit Hash (Transport protected by HTTPS/TLS)
         // ==========================================
         performanceMonitor.startTimer(stepId, 'encryption');
         const encryptedEnvelope = await cryptoService.encryptPayload({
-          goal: this.currentTask.goal,
+          goal: outboundGoal,
           step: this.stepCount,
           tags: sanitizedTags,
           url: tab.url,
           title: tab.title
         });
+        stepRecord.integrityHash = encryptedEnvelope?.integrityHash || null;
+        stepRecord.sessionFingerprint = encryptedEnvelope?.sessionFingerprint || null;
         performanceMonitor.endTimer(stepId, 'encryption');
 
         // ==========================================
@@ -321,29 +439,46 @@ export class AgentEngine {
           aiResponse = this.runLocalOfflineReasoner(this.currentTask.goal, sanitizedTags, ocrBlocks, tab);
           await new Promise(r => setTimeout(r, 600));
         } else {
-          // Remote VLM Reasoner with Sanitized Visual & Structured Tokens + Antigravity Plan Context
+          // Remote VLM Reasoner receives tokenized goal (0 raw PII) + sanitized tags/history
           aiResponse = await LLMProviderManager.queryModel({
             provider: this.currentTask.provider,
             apiKey: this.currentTask.apiKey,
             model: this.currentTask.model,
             customEndpoint: this.currentTask.customEndpoint,
-            goal: this.currentTask.goal,
+            goal: outboundGoal,
             step: this.stepCount,
-            history: this.history,
+            history: sanitizedHistory,
             url: tab.url,
             title: tab.title,
             tags: sanitizedTags,
             imageBase64: sanitizedScreenshot,
             plan: this.plan,
-            planProgress: this.planProgress
+            planProgress: this.planProgress,
+            signal: this.abortController?.signal
           });
+        }
+        if (this.abortController?.signal?.aborted || this.status !== 'running') {
+          break;
         }
         performanceMonitor.endTimer(stepId, 'vlm');
 
+        const normalizedTargetTag = aiResponse.target_tag !== undefined && aiResponse.target_tag !== null
+          ? String(aiResponse.target_tag).replace(/^TAG_/i, '').replace(/[\[\]]/g, '').trim()
+          : aiResponse.target_tag;
+        if (normalizedTargetTag !== undefined) {
+          aiResponse.target_tag = normalizedTargetTag;
+        }
+
+        const targetTagMeta = sanitizedTags.find(t => String(t.tag) === String(aiResponse.target_tag || ''));
+        stepRecord.url = tab.url || '';
         stepRecord.thought = aiResponse.thought || "Deciding next privacy-safe action...";
         stepRecord.action = aiResponse.action;
         stepRecord.target_tag = aiResponse.target_tag;
+        stepRecord.targetLabel = targetTagMeta
+          ? (targetTagMeta.ariaLabel || targetTagMeta.text || targetTagMeta.placeholder || targetTagMeta.name || '')
+          : '';
         stepRecord.value = aiResponse.value;
+        stepRecord.redactedValue = privacyFirewall.redactValueForHistory(aiResponse.value, targetTagMeta);
         stepRecord.press_enter = aiResponse.press_enter;
         stepRecord.extracted_data = aiResponse.extracted_data;
         stepRecord.user_question = aiResponse.user_question;
@@ -351,13 +486,46 @@ export class AgentEngine {
 
         this.notify('step_reasoned', { step: this.stepCount, aiResponse });
 
+        // Loop breaker: stop if identical action repeats 3 consecutive times with no URL progress
+        if (this.isStuckInLoop(aiResponse, tab.url)) {
+          this.status = 'error';
+          const loopMsg = `Loop detected: repeated '${aiResponse.action}' on [TAG_${aiResponse.target_tag || 'page'}] 3 times with no progress.`;
+          stepRecord.status = 'error';
+          stepRecord.error = loopMsg;
+          this.history.push(stepRecord);
+          this.notify('task_error', { error: loopMsg });
+          break;
+        }
+
         // Robust Multi-Step Premature Finish Protection
         if (aiResponse.action === 'finish') {
-          // Check if any interactive milestones in the structured plan remain incomplete
-          const hasIncompleteMilestones = this.plan && this.plan.some(m =>
+          this.planProgress = TaskPlanner.updateMilestoneProgress(this.plan, tab.url, this.history);
+          const pendingActionMilestones = (this.plan || []).filter(m =>
             (m.status === 'pending' || m.status === 'in_progress') &&
-            (m.type === 'navigate' || m.type === 'search' || m.type === 'click_result' || m.type === 'fill_field' || m.type === 'type_content' || m.type === 'interact')
+            ['navigate', 'search', 'click_result', 'open_video', 'like_video', 'subscribe_channel', 'comment_video', 'gmail_compose', 'gmail_recipient', 'gmail_body', 'fill_field', 'type_content', 'interact'].includes(m.type)
           );
+
+          // For cloud LLM multi-action workflows (YouTube/Gmail), reject hallucinated finish
+          // and nudge the model up to 2 times to execute the next real missing milestone.
+          const hasDynamicMissing = pendingActionMilestones.some(m =>
+            ['like_video', 'subscribe_channel', 'comment_video', 'open_video', 'gmail_compose', 'gmail_recipient', 'gmail_body'].includes(m.type)
+          );
+          const finishRejections = this.history.filter(h => h.status === 'finish_rejected').length;
+
+          if (this.privacyMode !== 'offline' && hasDynamicMissing && finishRejections < 2) {
+            const missingTitles = pendingActionMilestones.map(m => `"${m.title}"`).join(', ');
+            const nudgeMsg = `Premature finish rejected: still NOT executed in session history: ${missingTitles}. Execute the next physical action now.`;
+            console.warn(`[PlutoAI AgentEngine] ${nudgeMsg}`);
+            stepRecord.status = 'finish_rejected';
+            stepRecord.thought = nudgeMsg;
+            this.history.push(stepRecord);
+            if (this.currentTask) this.currentTask.steps.push(stepRecord);
+            this.notify('plan_updated', { plan: this.plan, planProgress: this.planProgress });
+            await this.abortableSleep(250);
+            continue;
+          }
+
+          const hasIncompleteMilestones = pendingActionMilestones.length > 0;
 
           if (hasIncompleteMilestones || this.stepCount === 1) {
             // Consult the on-device semantic reasoner to advance the next required milestone
@@ -367,8 +535,13 @@ export class AgentEngine {
               aiResponse = fallbackAction;
               stepRecord.thought = aiResponse.thought;
               stepRecord.action = aiResponse.action;
-              stepRecord.target_tag = aiResponse.target_tag;
+              stepRecord.target_tag = String(aiResponse.target_tag || '').replace(/^TAG_/i, '').trim();
               stepRecord.value = aiResponse.value;
+              const fallbackTagMeta = sanitizedTags.find(t => String(t.tag) === String(stepRecord.target_tag || ''));
+              stepRecord.targetLabel = fallbackTagMeta
+                ? (fallbackTagMeta.ariaLabel || fallbackTagMeta.text || fallbackTagMeta.placeholder || fallbackTagMeta.name || '')
+                : '';
+              stepRecord.redactedValue = privacyFirewall.redactValueForHistory(aiResponse.value, fallbackTagMeta);
               stepRecord.press_enter = aiResponse.press_enter;
               stepRecord.extracted_data = aiResponse.extracted_data;
               stepRecord.user_question = aiResponse.user_question;
@@ -404,12 +577,28 @@ export class AgentEngine {
         // ==========================================
         performanceMonitor.startTimer(stepId, 'validation');
         const validation = actionValidator.validate(aiResponse, sanitizedTags, {
-          requireConfirmationForSensitive: false
+          requireConfirmationForSensitive: this.requireSensitiveConfirm
         });
         performanceMonitor.endTimer(stepId, 'validation');
 
         if (!validation.valid) {
           throw new Error(`Action validation failed: ${validation.error}`);
+        }
+
+        // Interactive user question pauses loop cleanly without invoking actuator
+        if (aiResponse.action === 'ask_user') {
+          this.isPaused = true;
+          this.status = 'paused';
+          this.history.push(stepRecord);
+          this.currentTask.steps.push(stepRecord);
+          this.pendingHumanConfirmation = {
+            stepId,
+            action: aiResponse,
+            reason: aiResponse.user_question || aiResponse.thought || 'Agent needs user input to continue.',
+            isQuestion: true
+          };
+          this.notify('human_confirmation_required', this.pendingHumanConfirmation);
+          break;
         }
 
         // Human-in-the-Loop Interception
@@ -436,7 +625,11 @@ export class AgentEngine {
         // Capture pre-action state for verification
         await this.sendTabMessage(this.activeTabId, { action: 'CAPTURE_PRE_STATE' });
 
-        const actuationResult = await this.executeAction(aiResponse, tab);
+        // Restore local vault tokens ONLY at the last moment for on-device DOM actuation
+        const localAction = (aiResponse.action === 'type' && typeof aiResponse.value === 'string')
+          ? { ...aiResponse, value: privacyFirewall.detokenizeValue(aiResponse.value, this.localTokenVault) }
+          : aiResponse;
+        const actuationResult = await this.executeAction(localAction, tab);
         stepRecord.actuationResult = actuationResult;
         performanceMonitor.endTimer(stepId, 'actuation');
 
@@ -446,7 +639,7 @@ export class AgentEngine {
         performanceMonitor.startTimer(stepId, 'verification');
         const verifyResult = await this.sendTabMessage(this.activeTabId, {
           action: 'VERIFY_EXECUTION',
-          payload: { actionType: aiResponse.action, targetTag: aiResponse.target_tag }
+          payload: { actionType: aiResponse.action, targetTag: aiResponse.target_tag, value: aiResponse.value }
         });
         stepRecord.verification = verifyResult?.verification;
         performanceMonitor.endTimer(stepId, 'verification');
@@ -470,23 +663,32 @@ export class AgentEngine {
         const metrics = performanceMonitor.finalizeStepMetrics(stepId);
         this.notify('step_metrics', { step: this.stepCount, metrics });
 
-        // Pacing delay
-        await new Promise(r => setTimeout(r, this.stepDelayMs));
+        // Pacing delay (abortable)
+        await this.abortableSleep(this.stepDelayMs);
 
       } catch (stepError) {
+        if (stepError?.name === 'AbortError' || this.abortController?.signal?.aborted || this.status === 'idle') {
+          break;
+        }
         console.error(`[PlutoAI Loop Error in Step ${this.stepCount}]`, stepError);
         stepRecord.status = 'error';
         stepRecord.error = stepError.message;
         this.history.push(stepRecord);
+        if (this.currentTask) this.currentTask.steps.push(stepRecord);
         this.notify('step_error', { step: this.stepCount, error: stepError.message });
 
-        if (this.history.filter(h => h.status === 'error').length >= 2) {
+        const isFirewallViolation = /Privacy Firewall Violation/i.test(stepError?.message || '');
+        const isFatalProviderError = stepError?.status === 401 || stepError?.status === 403 || stepError?.status === 404 || isFirewallViolation;
+        if (isFatalProviderError || this.history.filter(h => h.status === 'error').length >= 2) {
           this.status = 'error';
-          this.notify('task_error', { error: `Encountered consecutive errors: ${stepError.message}` });
+          this.notify('task_error', { error: isFatalProviderError ? stepError.message : `Encountered consecutive errors: ${stepError.message}` });
           break;
         }
-        await new Promise(r => setTimeout(r, 1500));
+        await this.abortableSleep(800);
       }
+    }
+    } finally {
+      this._loopActive = false;
     }
   }
 
@@ -518,8 +720,26 @@ export class AgentEngine {
     this.status = 'running';
 
     const tab = await this.getActiveTab();
-    await this.executeAction(action, tab);
-    this.runAgentLoop(); // Resume loop
+    if (action?.action !== 'ask_user') {
+      await this.executeAction(action, tab);
+      this.history.push({
+        step: this.stepCount,
+        timestamp: Date.now(),
+        status: 'confirmed',
+        thought: action.thought || 'Confirmed by user.',
+        action: action.action,
+        target_tag: action.target_tag,
+        value: action.value,
+        redactedValue: privacyFirewall.redactValueForHistory(action.value)
+      });
+    }
+    if (!this._loopActive) {
+      this.runAgentLoop().catch(err => {
+        console.error('Agent loop resume failed:', err);
+        this.status = 'error';
+        this.notify('task_error', { error: err.message });
+      });
+    }
   }
 
   async executeAction(aiAction, tab) {
@@ -586,7 +806,7 @@ export class AgentEngine {
 
     if (action === 'wait') {
       const waitTime = parseInt(value, 10) || 2000;
-      await new Promise(r => setTimeout(r, waitTime));
+      await this.abortableSleep(waitTime);
       return { success: true, waitedMs: waitTime };
     }
 
@@ -606,8 +826,15 @@ export class AgentEngine {
       console.warn("[PlutoAI AgentEngine] Content script DOM execution note:", domErr);
     }
 
-    // 2. Hardware-level Chrome DevTools Protocol text injection for rich canvas editors (Google Docs, etc.)
-    if (action === 'type' && value && typeof chrome !== 'undefined' && chrome.debugger) {
+    // 2. Use CDP Input.insertText ONLY for canvas/rich editors (Google Docs) or when DOM typing failed
+    const needsCdpText =
+      action === 'type' &&
+      value &&
+      typeof chrome !== 'undefined' &&
+      chrome.debugger &&
+      (Boolean(domResult?.result?.isGoogleDocs) || tabUrl.includes('docs.google.com') || domResult?.result?.success === false);
+
+    if (needsCdpText) {
       try {
         await this.sendCDPText(this.activeTabId, value, press_enter);
       } catch (cdpErr) {
@@ -616,24 +843,31 @@ export class AgentEngine {
     }
 
     // 3. Synchronous SPA Search Navigation Pacing & Transitions
+    let parsedHostname = '';
+    try { parsedHostname = new URL(tab?.url || this.currentTask?.url || '').hostname.toLowerCase(); } catch {}
+    const isGoogleSearchHost = parsedHostname === 'www.google.com' || parsedHostname === 'google.com';
+    const isYouTubeHost = parsedHostname === 'www.youtube.com' || parsedHostname === 'youtube.com' || parsedHostname === 'm.youtube.com';
+
     if (action === 'type' && press_enter) {
-      if (tabUrl.includes('youtube.com') && !tabUrl.includes('/results')) {
+      const targetMeta = String(aiAction.targetLabel || '').toLowerCase();
+      const isYouTubeSearchBox = isYouTubeHost && !tabUrl.includes('/results') && !tabUrl.includes('/watch') && (!targetMeta || targetMeta.includes('search'));
+      if (isYouTubeSearchBox) {
         const searchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(value)}`;
         await chrome.tabs.update(this.activeTabId, { url: searchUrl });
         await this.waitForTabComplete(this.activeTabId);
-        await new Promise(r => setTimeout(r, 1800));
+        await this.abortableSleep(1200);
         await this.ensureContentScriptsInjected(this.activeTabId);
         return { success: true, navigatedTo: searchUrl };
-      } else if (tabUrl.includes('google.com') && !tabUrl.includes('/search') && !tabUrl.includes('docs.google.com')) {
+      } else if (isGoogleSearchHost && !tabUrl.includes('/search')) {
         const searchUrl = `https://www.google.com/search?q=${encodeURIComponent(value)}`;
         await chrome.tabs.update(this.activeTabId, { url: searchUrl });
         await this.waitForTabComplete(this.activeTabId);
-        await new Promise(r => setTimeout(r, 1600));
+        await this.abortableSleep(1000);
         await this.ensureContentScriptsInjected(this.activeTabId);
         return { success: true, navigatedTo: searchUrl };
       } else {
-        await new Promise(r => setTimeout(r, 1500));
-        await this.waitForTabComplete(this.activeTabId).catch(() => {});
+        await this.abortableSleep(600);
+        await this.waitForTabComplete(this.activeTabId, 1500).catch(() => {});
         await this.ensureContentScriptsInjected(this.activeTabId).catch(() => {});
       }
     } else if (action === 'click') {
@@ -660,9 +894,10 @@ export class AgentEngine {
         }
       }
 
-      // Allow time for media player / navigation to mount
-      await new Promise(r => setTimeout(r, 1500));
-      await this.waitForTabComplete(this.activeTabId).catch(() => {});
+      // Allow brief settle for SPA / modal updates without stalling 12s on non-navigating clicks
+      await this.abortableSleep(450);
+      if (this.abortController?.signal?.aborted) return { success: false, aborted: true };
+      await this.waitForTabComplete(this.activeTabId, 1200).catch(() => {});
       await this.ensureContentScriptsInjected(this.activeTabId).catch(() => {});
     }
 
@@ -670,17 +905,13 @@ export class AgentEngine {
   }
 
   async sendCDPText(tabId, text, pressEnter = false) {
-    if (!tabId || typeof chrome === 'undefined' || !chrome.debugger) return;
+    if (!tabId || !devToolsBridge.isCdpAvailable) return;
     try {
-      await chrome.debugger.attach({ tabId }, "1.3");
-    } catch (e) {}
-    try {
-      // Send text to active focused element via CDP compositor
       const chunkSize = 400;
       for (let i = 0; i < text.length; i += chunkSize) {
         const chunk = text.slice(i, i + chunkSize);
-        await chrome.debugger.sendCommand({ tabId }, "Input.insertText", { text: chunk });
-        await new Promise(r => setTimeout(r, 30));
+        await devToolsBridge.sendCommand(tabId, "Input.insertText", { text: chunk });
+        await this.abortableSleep(30);
       }
       if (pressEnter) {
         await this.sendCDPEnter(tabId);
@@ -691,10 +922,9 @@ export class AgentEngine {
   }
 
   async sendCDPEnter(tabId) {
-    if (!tabId || typeof chrome === 'undefined' || !chrome.debugger) return;
+    if (!tabId || !devToolsBridge.isCdpAvailable) return;
     try {
-      await chrome.debugger.attach({ tabId }, "1.3");
-      await chrome.debugger.sendCommand({ tabId }, "Input.dispatchKeyEvent", {
+      await devToolsBridge.sendCommand(tabId, "Input.dispatchKeyEvent", {
         type: "rawKeyDown",
         windowsVirtualKeyCode: 13,
         nativeVirtualKeyCode: 13,
@@ -704,8 +934,8 @@ export class AgentEngine {
         key: "Enter",
         code: "Enter"
       });
-      await new Promise(r => setTimeout(r, 40));
-      await chrome.debugger.sendCommand({ tabId }, "Input.dispatchKeyEvent", {
+      await this.abortableSleep(40);
+      await devToolsBridge.sendCommand(tabId, "Input.dispatchKeyEvent", {
         type: "keyUp",
         windowsVirtualKeyCode: 13,
         nativeVirtualKeyCode: 13,
@@ -719,10 +949,8 @@ export class AgentEngine {
   }
 
   async detachCDP(tabId) {
-    if (!tabId || typeof chrome === 'undefined' || !chrome.debugger) return;
-    try {
-      await chrome.debugger.detach({ tabId });
-    } catch (e) {}
+    if (!tabId) return;
+    await devToolsBridge.detach(tabId);
   }
 
   async pauseTask() {
@@ -739,6 +967,8 @@ export class AgentEngine {
     this.status = 'idle';
     this.isPaused = false;
     this.pendingHumanConfirmation = null;
+    this.localTokenVault = {};
+    this.cloudGoal = '';
     if (this.abortController) {
       this.abortController.abort();
     }
@@ -747,7 +977,6 @@ export class AgentEngine {
         await this.sendTabMessage(this.activeTabId, { action: 'CLEANUP_OVERLAYS' });
       } catch (e) {}
       await this.detachCDP(this.activeTabId);
-      await devToolsBridge.detach(this.activeTabId);
     }
     this.notify('task_stopped', { reason });
   }
@@ -831,19 +1060,43 @@ export class AgentEngine {
 
   async waitForTabComplete(tabId, timeoutMs = 12000) {
     return new Promise((resolve) => {
+      const signal = this.abortController?.signal;
+      const cleanup = () => {
+        clearTimeout(timeout);
+        if (signal) signal.removeEventListener('abort', onAbort);
+        if (typeof chrome !== 'undefined' && chrome.tabs?.onUpdated) {
+          chrome.tabs.onUpdated.removeListener(listener);
+        }
+      };
+
+      const onAbort = () => {
+        cleanup();
+        resolve();
+      };
+
       const timeout = setTimeout(() => {
-        chrome.tabs.onUpdated.removeListener(listener);
+        cleanup();
         resolve();
       }, timeoutMs);
 
       function listener(id, changeInfo) {
         if (id === tabId && changeInfo.status === 'complete') {
-          clearTimeout(timeout);
-          chrome.tabs.onUpdated.removeListener(listener);
+          cleanup();
           resolve();
         }
       }
-      chrome.tabs.onUpdated.addListener(listener);
+
+      if (signal?.aborted) {
+        onAbort();
+        return;
+      }
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
+      if (typeof chrome !== 'undefined' && chrome.tabs?.onUpdated) {
+        chrome.tabs.onUpdated.addListener(listener);
+      } else {
+        cleanup();
+        resolve();
+      }
     });
   }
 }

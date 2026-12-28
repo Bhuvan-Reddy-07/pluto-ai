@@ -61,7 +61,16 @@
         '.clickable'
       ].join(', ');
 
-      // Prioritize high-value interactive targets (Search boxes, Video results, Doc Canvas, Auth fields)
+      // Prioritize high-value interactive targets (Active dialogs/modals, Autocomplete options, Search boxes, Video results, Doc Canvas, Auth fields)
+      const openDialog = Array.from(document.querySelectorAll('[role="dialog"]')).find(d => {
+        const r = d.getBoundingClientRect();
+        const s = window.getComputedStyle(d);
+        return r.width > 120 && r.height > 80 && s.display !== 'none' && s.visibility !== 'hidden';
+      }) || null;
+      const dialogControls = openDialog
+        ? Array.from(openDialog.querySelectorAll('input, textarea, [contenteditable="true"], [role="combobox"], [role="textbox"], [role="button"], button, [aria-label*="To" i], [aria-label*="Cc" i], [aria-label*="Bcc" i], [aria-label*="Subject" i], [aria-label*="Message Body" i], [aria-label*="Send" i]'))
+        : [];
+      const autocompleteOptions = Array.from(document.querySelectorAll('[role="listbox"] [role="option"], [role="option"][aria-selected]'));
       const specialDocCanvas = document.querySelector('.kix-page, .kix-canvas-tile-content, .docs-editor-container, [contenteditable="true"]');
       const ytSearchInput = document.querySelector('ytd-searchbox input#search, input#search, input[name="search_query"]');
       const gSearchInput = document.querySelector('textarea[name="q"], input[name="q"]');
@@ -70,6 +79,8 @@
 
       let rawElements = Array.from(document.querySelectorAll(selector));
       const priorityElements = [
+        ...autocompleteOptions,
+        ...dialogControls,
         specialDocCanvas,
         ytSearchInput,
         gSearchInput,
@@ -123,6 +134,18 @@
           continue;
         }
 
+        // Skip background elements physically occluded behind an open dialog/modal (prevents clicking inbox rows behind Gmail Compose)
+        if (openDialog && !openDialog.contains(el) && !el.closest('[role="listbox"]')) {
+          const cx = Math.min(viewportWidth - 1, Math.max(0, rect.left + rect.width / 2));
+          const cy = Math.min(viewportHeight - 1, Math.max(0, rect.top + rect.height / 2));
+          if (typeof document.elementFromPoint === 'function') {
+            const topEl = document.elementFromPoint(cx, cy);
+            if (topEl && openDialog.contains(topEl)) {
+              continue;
+            }
+          }
+        }
+
         const currentTag = String(tagIndex++);
         this.tagMap.set(currentTag, el);
         el.setAttribute('data-autobrowser-tag', currentTag);
@@ -145,22 +168,28 @@
                             el.classList?.contains('docs-editor-container') ||
                             el.classList?.contains('notion-page-content');
 
+        const rawFieldValue = (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') ? el.value : '';
+        const isSecretInput = el.type === 'password' || el.getAttribute('type') === 'password' || /pwd|password|passcode|cvv|secret|token/i.test(el.name || '') || /pwd|password|passcode|cvv|secret|token/i.test(el.id || '');
+        const safeText = isDocCanvas ? 'Google Docs Document Canvas Editor' : this.redactInlinePII(this.cleanText(el.innerText || el.textContent || ''));
+        const safeValue = (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT')
+          ? (isSecretInput ? '[REDACTED_PASSWORD_FIELD]' : this.redactInlinePII(rawFieldValue))
+          : '';
+
         // Extract metadata for the AI
         const tagMeta = {
           tag: currentTag,
           tagName: isDocCanvas ? 'DOCUMENT_EDITOR' : el.tagName,
-          text: isDocCanvas ? 'Google Docs Document Canvas Editor' : this.cleanText(el.innerText || el.textContent || ''),
+          text: safeText,
           placeholder: isDocCanvas ? 'Document Body' : (el.placeholder || ''),
-          ariaLabel: isDocCanvas ? 'Google Docs Document Editor Canvas' : (el.getAttribute('aria-label') || el.getAttribute('title') || ''),
+          ariaLabel: isDocCanvas ? 'Google Docs Document Editor Canvas' : this.redactInlinePII(el.getAttribute('aria-label') || el.getAttribute('title') || ''),
           name: el.getAttribute('name') || el.getAttribute('id') || (isDocCanvas ? 'docs_editor' : ''),
           id: el.id || '',
           role: isDocCanvas ? 'textbox' : (el.getAttribute('role') || ''),
+          ariaPressed: el.getAttribute('aria-pressed') || '',
           type: el.getAttribute('type') || (el.tagName === 'INPUT' ? 'text' : (isDocCanvas ? 'editor' : '')),
           href: el.getAttribute('href') || '',
           isContentEditable: Boolean(el.isContentEditable || isDocCanvas),
-          value: (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') 
-            ? ((el.type === 'password' || el.getAttribute('type') === 'password' || el.name?.includes('pwd') || el.id?.includes('pwd') || el.id?.includes('password')) ? '[REDACTED_PASSWORD_FIELD]' : el.value) 
-            : '',
+          value: safeValue,
           rect: {
             x: Math.round(rect.x),
             y: Math.round(rect.y),
@@ -172,9 +201,11 @@
         tagCatalog.push(tagMeta);
       }
 
+      const dialogTag = openDialog ? 'DIALOG_OPEN' : '';
       return {
         url: window.location.href,
         title: document.title,
+        hasOpenDialog: Boolean(dialogTag),
         scrollPosition: { x: scrollX, y: scrollY },
         viewport: { width: viewportWidth, height: viewportHeight },
         tags: tagCatalog
@@ -184,6 +215,20 @@
     cleanText(str) {
       if (!str) return '';
       return str.replace(/\s+/g, ' ').trim().slice(0, 100);
+    },
+
+    redactInlinePII(str) {
+      if (!str || typeof str !== 'string') return '';
+      return str
+        .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, '[REDACTED_JWT]')
+        .replace(/\bAIza[0-9A-Za-z-_]{30,40}\b/g, '[REDACTED_API_KEY]')
+        .replace(/\bsk-[a-zA-Z0-9_-]{20,}\b/g, '[REDACTED_API_KEY]')
+        .replace(/\b(?:\d{4}[-\s]?){3}\d{4}\b/g, '[REDACTED_CARD]')
+        .replace(/\b\d{4}\s\d{4}\s\d{4}\b/g, '[REDACTED_AADHAAR]')
+        .replace(/\b\d{3}-\d{2}-\d{4}\b/g, '[REDACTED_SSN]')
+        .replace(/\b[A-Z]{5}[0-9]{4}[A-Z]{1}\b/g, '[REDACTED_PAN]')
+        .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[REDACTED_EMAIL]')
+        .replace(/(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b/g, '[REDACTED_PHONE]');
     },
 
     getElementByTag(tag) {

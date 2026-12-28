@@ -300,6 +300,16 @@ export class NLPEngine {
     const explicitUrlMatch = (goal || '').match(/https?:\/\/[^\s"'>]+/i);
     const explicitUrl = explicitUrlMatch ? explicitUrlMatch[0].trim() : null;
 
+    // Gmail
+    if (gl.includes('gmail') || gl.includes('mail.google.com')) {
+      return {
+        platform: 'gmail',
+        targetUrl: explicitUrl || 'https://mail.google.com',
+        domainKey: 'mail.google.com',
+        isCurrent: cur.includes('mail.google.com')
+      };
+    }
+
     // YouTube
     if (gl.includes('youtube') || gl.includes('youtu.be') || (/\b(video|play|watch|channel|views|subscribers)\b/i.test(gl) && !gl.includes('amazon') && !gl.includes('flipkart') && !gl.includes('doc') && !gl.includes('quiz'))) {
       return {

@@ -53,6 +53,67 @@ export class TaskPlanner {
         return milestones;
       }
 
+      // Complex multi-action YouTube workflows (channel, like, comment, subscribe, etc.)
+      // Build explicit, history-verified milestones so the agent cannot mark actions DONE before doing them.
+      if (/\b(channel|like|comment|subscribe|share|playlist|dislike)\b/i.test(rawGoal)) {
+        const wantsLike = /\blike\b/i.test(rawGoal);
+        const wantsSubscribe = /\bsubscribe\b/i.test(rawGoal);
+        const commentMatch = rawGoal.match(/\bcomment\s+(?:["']([^"']+)["']|(.+?))(?:\s+(?:and|then)\b|$)/i);
+        const commentText = commentMatch ? (commentMatch[1] || commentMatch[2] || '').trim() : '';
+
+        milestones.push({
+          id: milestoneId++,
+          title: "Search & Open Target Video",
+          description: "Search YouTube and open the matching target video watch page (/watch?v=...)",
+          type: "open_video",
+          expectedUrl: "youtube.com/watch",
+          status: currentHref.includes('youtube.com/watch') ? "completed" : "pending"
+        });
+
+        if (wantsLike) {
+          milestones.push({
+            id: milestoneId++,
+            title: "Like the Video",
+            description: "Click the video's Like button (thumbs up) and verify aria-pressed becomes true",
+            type: "like_video",
+            status: "pending"
+          });
+        }
+
+        if (wantsSubscribe) {
+          milestones.push({
+            id: milestoneId++,
+            title: "Subscribe to Channel",
+            description: "Click the Subscribe button for the channel",
+            type: "subscribe_channel",
+            status: "pending"
+          });
+        }
+
+        if (commentMatch) {
+          milestones.push({
+            id: milestoneId++,
+            title: commentText ? `Comment "${commentText}"` : "Post a Comment",
+            description: commentText
+              ? `Click "Add a comment...", type "${commentText}", and click the Comment submit button`
+              : `Click "Add a comment...", type the requested comment, and click the Comment submit button`,
+            type: "comment_video",
+            commentText,
+            status: "pending"
+          });
+        }
+
+        milestones.push({
+          id: milestoneId++,
+          title: "Verify Requested Actions",
+          description: "Confirm every requested YouTube action appears in session history before finishing",
+          type: "verify",
+          status: "pending"
+        });
+
+        return milestones;
+      }
+
       milestones.push({
         id: milestoneId++,
         title: `Search for "${query}"`,
@@ -84,6 +145,83 @@ export class TaskPlanner {
         type: "verify_playback",
         status: "pending"
       });
+
+      return milestones;
+    }
+
+    // =========================================================================
+    // PLAN TYPE A2: Gmail Compose & Send Flow
+    // =========================================================================
+    if (platformInfo.platform === 'gmail' || goalLower.includes('gmail')) {
+      const isAlreadyOnGmail = currentHref.includes('mail.google.com');
+      const isComposeOpen = currentHref.includes('compose=');
+
+      milestones.push({
+        id: milestoneId++,
+        title: "Navigate to Gmail",
+        description: "Open Gmail inbox at https://mail.google.com",
+        type: "navigate",
+        targetUrl: "https://mail.google.com",
+        status: isAlreadyOnGmail ? "completed" : "pending",
+        expectedUrl: "mail.google.com"
+      });
+
+      const wantsMail = /\b(mail|email|send|compose|write|message|reply)\b/i.test(rawGoal);
+      if (wantsMail) {
+        milestones.push({
+          id: milestoneId++,
+          title: "Open Compose Dialog",
+          description: 'Click the "Compose" button to open a New Message window',
+          type: "gmail_compose",
+          status: isComposeOpen ? "completed" : "pending"
+        });
+
+        // Require explicit "to <person|recipient>" or direct email address; ignore filler like "mail as subject"
+        const stopWords = /^(a|an|the|my|new|as|with|about|subject|body|context|this|that|person|someone|him|her|them|it)$/i;
+        const toPersonMatch = rawGoal.match(/\bto\s+(?:person\s+)?([a-zA-Z0-9._%+-]+(?:@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})?)/i);
+        const directEmailMatch = rawGoal.match(/\b([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\b/);
+        let recipientHint = '';
+        if (toPersonMatch && toPersonMatch[1] && !stopWords.test(toPersonMatch[1])) {
+          recipientHint = toPersonMatch[1];
+        } else if (directEmailMatch && directEmailMatch[1]) {
+          recipientHint = directEmailMatch[1];
+        }
+
+        milestones.push({
+          id: milestoneId++,
+          title: recipientHint ? `Fill Recipient ("${recipientHint}")` : 'Fill Recipient ("To")',
+          description: recipientHint
+            ? `Click the "To" field, type "${recipientHint}", and press Enter or select the matching contact suggestion`
+            : 'Click the "To" field, type the recipient email or name, and select the matching contact',
+          type: "gmail_recipient",
+          recipientHint,
+          status: "pending"
+        });
+
+        milestones.push({
+          id: milestoneId++,
+          title: "Fill Subject & Message Body",
+          description: "Enter the email Subject (if needed) and type the requested message text into the Compose body",
+          type: "gmail_body",
+          status: "pending"
+        });
+
+        milestones.push({
+          id: milestoneId++,
+          title: "Confirm & Complete Email",
+          description: "Verify To, Subject, and Body are filled before sending or finishing",
+          type: "verify",
+          status: "pending"
+        });
+      } else {
+        milestones.push({
+          id: milestoneId++,
+          title: "Verify Gmail Loaded",
+          description: "Confirm Gmail inbox loaded successfully",
+          type: "verify",
+          status: "pending"
+        });
+      }
 
       return milestones;
     }
@@ -574,6 +712,90 @@ export class TaskPlanner {
         if (hasClicked) {
           m.status = 'completed';
         }
+      } else if (m.type === 'perceive' || m.type === 'scan_pii' || m.type === 'focus_editor') {
+        if (history.length >= 1) {
+          m.status = 'completed';
+        }
+      } else if (m.type === 'sanitize_page') {
+        if (history.length >= 1) {
+          m.status = 'completed';
+        }
+      } else if (m.type === 'open_video') {
+        if (currentHref.includes('youtube.com/watch') || currentHref.includes('/watch')) {
+          m.status = 'completed';
+        }
+      } else if (m.type === 'like_video') {
+        const didLike = history.some(h => {
+          if (h.action !== 'click') return false;
+          const label = `${h.targetLabel || ''} ${h.thought || ''}`.toLowerCase();
+          return /\blike\b/.test(label) && !/\bdislike\b/.test(label) && !/\blook\s+like\b/.test(label);
+        });
+        if (didLike) {
+          m.status = 'completed';
+        }
+      } else if (m.type === 'subscribe_channel') {
+        const didSub = history.some(h => {
+          if (h.action !== 'click') return false;
+          const label = `${h.targetLabel || ''} ${h.thought || ''}`.toLowerCase();
+          return /\bsubscribe\b/.test(label) && !/\bunsubscribe\b/.test(label);
+        });
+        if (didSub) {
+          m.status = 'completed';
+        }
+      } else if (m.type === 'comment_video') {
+        const typedComment = history.some(h => {
+          if (h.action !== 'type') return false;
+          if (h.url && !h.url.toLowerCase().includes('/watch')) return false;
+          if (m.commentText) {
+            return String(h.value || '').toLowerCase().includes(m.commentText.toLowerCase());
+          }
+          const ctx = `${h.targetLabel || ''} ${h.thought || ''}`.toLowerCase();
+          return ctx.includes('comment');
+        });
+        const submittedComment = history.some(h => {
+          if (h.action !== 'click') return false;
+          if (h.url && !h.url.toLowerCase().includes('/watch')) return false;
+          const label = `${h.targetLabel || ''} ${h.thought || ''}`.toLowerCase();
+          return /\bcomment\b/.test(label) && !label.includes('add a comment');
+        });
+        if (typedComment && submittedComment) {
+          m.status = 'completed';
+        }
+      } else if (m.type === 'gmail_compose') {
+        const clickedCompose = history.some(h =>
+          h.action === 'click' && /\bcompose\b/i.test(`${h.targetLabel || ''} ${h.thought || ''}`)
+        );
+        if (currentHref.includes('compose=') || clickedCompose) {
+          m.status = 'completed';
+        }
+      } else if (m.type === 'gmail_recipient') {
+        const typedTo = history.some(h => {
+          if (h.action !== 'type') return false;
+          if (h.url && !h.url.toLowerCase().includes('mail.google.com')) return false;
+          const ctx = `${h.targetLabel || ''} ${h.thought || ''}`.toLowerCase();
+          return /\b(to|recipient|recipients|address|email)\b/.test(ctx) ||
+                 (m.recipientHint && String(h.value || '').toLowerCase().includes(m.recipientHint.toLowerCase()));
+        });
+        if (typedTo) {
+          m.status = 'completed';
+        }
+      } else if (m.type === 'gmail_body') {
+        const typedBody = history.some(h => {
+          if (h.action !== 'type') return false;
+          if (h.url && !h.url.toLowerCase().includes('mail.google.com')) return false;
+          const label = String(h.targetLabel || '').toLowerCase();
+          if (/\b(to|recipient|recipients|cc|bcc|search mail)\b/.test(label)) return false;
+          // Do NOT match the word "compose" in thought ("into the compose To field") — require body/subject target!
+          return /\b(body|message body|subject)\b/.test(label) ||
+                 /\b(typed|entering|filling)\s+(?:the\s+)?(?:subject|message\s+body|email\s+body)\b/i.test(String(h.thought || ''));
+        });
+        if (typedBody) {
+          m.status = 'completed';
+        }
+      } else if (m.type === 'interact') {
+        if (hasClicked || hasTyped) {
+          m.status = 'completed';
+        }
       } else if (m.type === 'verify_playback') {
         if (currentHref.includes('/watch') && history.some(h => h.action === 'finish')) {
           m.status = 'completed';
@@ -610,7 +832,7 @@ export class TaskPlanner {
 
     const lines = [
       "=== STRUCTURED EXECUTION PLAN & ACTIVE MILESTONES ===",
-      "You MUST follow this roadmap sequentially. Do NOT skip milestones or terminate early."
+      "You MUST follow this roadmap sequentially. Do NOT return \"finish\" while any non-verify milestone is still [ACTIVE 🔄] or [PENDING ⏳]."
     ];
 
     plan.forEach((m, idx) => {

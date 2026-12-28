@@ -13,23 +13,30 @@
     }
 
     /**
-     * Sanitizes screenshot and DOM text using detected PII entities
-     * @param {string} originalScreenshotDataUrl - Base64 data URL
-     * @param {Array} piiEntities - Entities returned by piiDetector.scanPage()
-     * @param {object} [options] - Mode override & options
-     * @returns {Promise<{sanitizedScreenshot: string, redactionCount: number, redactionMetadata: object, durationMs: number}>}
+     * Sanitizes screenshot and DOM tags using detected PII entities + local regex patterns.
+     * Supports both:
+     *   sanitizeContext(screenshot, piiEntities, domTags, options)
+     *   sanitizeContext(screenshot, piiEntities, options)
+     * @returns {Promise<{sanitizedScreenshot: string, sanitizedTags: Array, redactionCount: number, redactionMode: string, redactionMetadata: object, durationMs: number}>}
      */
-    async sanitizeContext(originalScreenshotDataUrl, piiEntities = [], options = {}) {
+    async sanitizeContext(originalScreenshotDataUrl, piiEntities = [], domTagsOrOptions = {}, maybeOptions = {}) {
       const startTime = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+      const hasDomTagsArg = Array.isArray(domTagsOrOptions);
+      const domTags = hasDomTagsArg ? domTagsOrOptions : (domTagsOrOptions?.domTags || []);
+      const options = hasDomTagsArg ? (maybeOptions || {}) : (domTagsOrOptions || {});
       const mode = options.mode || this.redactionMode || 'blur';
 
+      const sanitizedTags = this.sanitizeDomTags(domTags, piiEntities);
+
       if (!originalScreenshotDataUrl || !piiEntities || piiEntities.length === 0) {
+        const now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
         return {
           sanitizedScreenshot: originalScreenshotDataUrl,
+          sanitizedTags,
           redactionCount: 0,
           redactionMode: mode,
           redactionMetadata: this.buildMetadata([], mode),
-          durationMs: 0
+          durationMs: Math.round(now - startTime)
         };
       }
 
@@ -48,11 +55,69 @@
 
       return {
         sanitizedScreenshot,
+        sanitizedTags,
         redactionCount: piiEntities.length,
         redactionMode: mode,
         redactionMetadata,
         durationMs
       };
+    }
+
+    /**
+     * Deep-copies and sanitizes DOM tag catalog before leaving the content script
+     */
+    sanitizeDomTags(domTags = [], piiEntities = []) {
+      if (!Array.isArray(domTags)) return [];
+      return domTags.map((tag) => {
+        if (!tag || typeof tag !== 'object') return tag;
+        const copy = { ...tag };
+        const isSecret =
+          copy.type === 'password' ||
+          /pwd|password|passcode|cvv|secret|token/i.test(copy.name || '') ||
+          /pwd|password|passcode|cvv|secret|token/i.test(copy.id || '');
+
+        if (isSecret) {
+          if (copy.value) copy.value = '[REDACTED_PASSWORD_FIELD]';
+          if (copy.placeholder && /••••|\*{3,}/.test(copy.placeholder)) {
+            copy.placeholder = '[REDACTED_PASSWORD_FIELD]';
+          }
+          if (copy.text) copy.text = this.redactStringPatterns(copy.text, piiEntities);
+        } else {
+          if (typeof copy.value === 'string' && copy.value) {
+            copy.value = this.redactStringPatterns(copy.value, piiEntities);
+          }
+          if (typeof copy.text === 'string' && copy.text) {
+            copy.text = this.redactStringPatterns(copy.text, piiEntities);
+          }
+          if (typeof copy.placeholder === 'string' && copy.placeholder) {
+            copy.placeholder = this.redactStringPatterns(copy.placeholder, piiEntities);
+          }
+          if (typeof copy.ariaLabel === 'string' && copy.ariaLabel) {
+            copy.ariaLabel = this.redactStringPatterns(copy.ariaLabel, piiEntities);
+          }
+        }
+        return copy;
+      });
+    }
+
+    redactStringPatterns(rawText, piiEntities = []) {
+      if (!rawText || typeof rawText !== 'string') return rawText;
+      let clean = this.sanitizeText(rawText, piiEntities);
+      const patterns = [
+        [/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, '[REDACTED_JWT]'],
+        [/\bAIza[0-9A-Za-z-_]{30,40}\b/g, '[REDACTED_API_KEY]'],
+        [/\bsk-[a-zA-Z0-9_-]{20,}\b/g, '[REDACTED_API_KEY]'],
+        [/\b(?:\d{4}[-\s]?){3}\d{4}\b/g, '[REDACTED_CARD]'],
+        [/\b\d{4}\s\d{4}\s\d{4}\b/g, '[REDACTED_AADHAAR]'],
+        [/\b\d{3}-\d{2}-\d{4}\b/g, '[REDACTED_SSN]'],
+        [/\b[A-Z]{5}[0-9]{4}[A-Z]{1}\b/g, '[REDACTED_PAN]'],
+        [/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[REDACTED_EMAIL]'],
+        [/(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b/g, '[REDACTED_PHONE]']
+      ];
+      for (const [regex, token] of patterns) {
+        clean = clean.replace(regex, token);
+      }
+      return clean;
     }
 
     /**

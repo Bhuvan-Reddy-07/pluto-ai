@@ -63,6 +63,12 @@
           scaledHeight: Math.round(window.innerHeight * adaptiveScale)
         },
         webgpuAccelerated: this.webgpuSupported,
+        engines: {
+          domIndexer: 'set-of-marks-dom',
+          ocr: 'dom-treewalker',
+          faceDetection: 'dom-selector-heuristic',
+          piiDetector: 'regex-and-dom-attributes'
+        },
         durationMs: totalDurationMs
       };
     }

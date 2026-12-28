@@ -23,7 +23,7 @@
           confidence: 0.96
         },
         truncatedIdentifier: {
-          regex: /\b[a-zA-Z0-9._%+-]{5,}\.\.\./g,
+          regex: /\b(?=[a-zA-Z0-9._%+-]*[\d@])[a-zA-Z0-9._%+-]{6,}\.\.\./g,
           type: 'IDENTIFIER_TRUNCATED',
           confidence: 0.93
         },
@@ -83,12 +83,12 @@
           confidence: 0.98
         },
         firebaseUid: {
-          regex: /\b[a-zA-Z0-9_-]{18,40}\b/g,
+          regex: /\b(?=[a-zA-Z0-9_-]*[A-Za-z])(?=[a-zA-Z0-9_-]*\d)[a-zA-Z0-9_-]{18,40}\b/g,
           type: 'USER_UID',
           confidence: 0.92
         },
         truncatedUid: {
-          regex: /\b[a-zA-Z0-9_-]{10,24}\.\.\./g,
+          regex: /\b(?=[a-zA-Z0-9_-]*[A-Za-z])(?=[a-zA-Z0-9_-]*\d)[a-zA-Z0-9_-]{10,24}\.\.\./g,
           type: 'USER_UID_TRUNCATED',
           confidence: 0.91
         },

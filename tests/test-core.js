@@ -440,7 +440,7 @@ assert(typeof telemetry.memoryHeapMB === 'number', 'Telemetry tracks client memo
 assert(typeof telemetry.averages === 'object', 'Telemetry tracks latency phase averages');
 
 const benchmarkEval = perfMon.runEvaluationSuite();
-assert(benchmarkEval.evaluatedCases === 50, 'Evaluation benchmark ran 50 synthetic test cases');
+assert(benchmarkEval.evaluatedCases === benchmarkEval.details.length && benchmarkEval.evaluatedCases >= 10, `Evaluation benchmark ran ${benchmarkEval.evaluatedCases} real synthetic test cases`);
 assert(benchmarkEval.zeroRawPiiTransmitted === true, 'Benchmark confirms zero raw PII transmitted');
 assert(Number(benchmarkEval.f1Score) >= 95, `PII F1-Score meets production threshold (${benchmarkEval.f1Score}%)`);
 

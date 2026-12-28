@@ -11,7 +11,7 @@
     "deploy": "powershell -ExecutionPolicy Bypass -File ./scripts/deploy-to-github.ps1",
     "watch": "webpack --watch --mode development",
     "dev": "webpack --watch --mode development",
-    "test": "node tests/verify-all-features.js && node tests/test-multistep-execution.js && node tests/test-nlp-engine.js && node tests/test-query-extraction.js && node tests/test-forms-and-quiz.js && node tests/test-devtools-integration.js && node tests/test-core.js"
+    "test": "node tests/run-all.js"
   },
   "dependencies": {
     "@huggingface/transformers": "^3.0.0",
