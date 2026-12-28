@@ -101,8 +101,26 @@ chrome.action.onClicked.addListener(async (tab) => {
   }
 });
 
+// MV3 Service Worker keepalive while agent task is running
+const KEEPALIVE_ALARM = 'pluto-agent-keepalive';
+if (chrome.alarms && chrome.alarms.onAlarm) {
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    if (alarm.name === KEEPALIVE_ALARM && agentEngine.getState().status === 'running') {
+      chrome.storage.local.get('provider').catch(() => {});
+    }
+  });
+}
+
 // Broadcast Agent Engine events
 agentEngine.subscribe(({ event, state, payload }) => {
+  if (chrome.alarms) {
+    if (event === 'task_started') {
+      chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.4 });
+    } else if (['task_completed', 'task_stopped', 'task_error'].includes(event)) {
+      chrome.alarms.clear(KEEPALIVE_ALARM).catch(() => {});
+    }
+  }
+
   chrome.runtime.sendMessage({
     type: 'AGENT_EVENT',
     event,

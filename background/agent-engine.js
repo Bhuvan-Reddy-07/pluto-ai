@@ -83,6 +83,8 @@ export class AgentEngine {
       await this.stopTask("Interrupting previous task for new task.");
     }
 
+    // Set activeTabId BEFORE querying tab metadata so plan matches the intended tab
+    this.activeTabId = tabId || null;
     const activeTab = await this.getActiveTab().catch(() => null);
     const initialUrl = activeTab?.url || '';
 
@@ -104,7 +106,7 @@ export class AgentEngine {
       steps: []
     };
 
-    this.activeTabId = tabId;
+    this.activeTabId = tabId || activeTab?.id || null;
     this.maxSteps = maxSteps;
     this.stepDelayMs = stepDelay;
     this.privacyMode = privacyMode;
@@ -156,13 +158,54 @@ export class AgentEngine {
   }
 
   /**
+   * Abort-aware sleep helper so Stop cancels pacing & wait steps immediately
+   */
+  abortableSleep(ms) {
+    return new Promise((resolve) => {
+      const signal = this.abortController?.signal;
+      if (signal?.aborted || this.status !== 'running') {
+        resolve();
+        return;
+      }
+      const timer = setTimeout(() => {
+        if (signal) signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, Math.max(0, ms));
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
+  /**
+   * Detects when the agent repeats the exact same action on the same target/URL 3 times
+   */
+  isStuckInLoop(actionObj, currentUrl) {
+    if (!actionObj || ['wait', 'scroll', 'finish', 'ask_user'].includes(actionObj.action)) {
+      return false;
+    }
+    const sig = `${actionObj.action}|${String(actionObj.target_tag || '').replace(/^TAG_/i, '')}|${currentUrl || ''}`;
+    const recent = this.history.slice(-2);
+    if (recent.length < 2) return false;
+    return recent.every(h => {
+      const hSig = `${h.action}|${String(h.target_tag || '').replace(/^TAG_/i, '')}|${h.url || ''}`;
+      return hSig === sig;
+    });
+  }
+
+  /**
    * Main Privacy-Preserving Agent Loop
    * PERCEIVE → DETECT → REDACT → FIREWALL → ENCRYPT → REASON → VALIDATE → ACT → VERIFY
    */
   async runAgentLoop() {
-    while (this.status === 'running') {
+    if (this._loopActive) return;
+    this._loopActive = true;
+    try {
+    while (this.status === 'running' && !this.abortController?.signal?.aborted) {
       if (this.isPaused) {
-        await new Promise(r => setTimeout(r, 400));
+        await this.abortableSleep(250);
         continue;
       }
 
@@ -352,12 +395,17 @@ export class AgentEngine {
             tags: sanitizedTags,
             imageBase64: sanitizedScreenshot,
             plan: this.plan,
-            planProgress: this.planProgress
+            planProgress: this.planProgress,
+            signal: this.abortController?.signal
           });
+        }
+        if (this.abortController?.signal?.aborted || this.status !== 'running') {
+          break;
         }
         performanceMonitor.endTimer(stepId, 'vlm');
 
         const targetTagMeta = sanitizedTags.find(t => String(t.tag) === String(aiResponse.target_tag || '').replace(/^TAG_/i, '').trim());
+        stepRecord.url = tab.url || '';
         stepRecord.thought = aiResponse.thought || "Deciding next privacy-safe action...";
         stepRecord.action = aiResponse.action;
         stepRecord.target_tag = aiResponse.target_tag;
@@ -369,6 +417,17 @@ export class AgentEngine {
         stepRecord.final_summary = aiResponse.final_summary;
 
         this.notify('step_reasoned', { step: this.stepCount, aiResponse });
+
+        // Loop breaker: stop if identical action repeats 3 consecutive times with no URL progress
+        if (this.isStuckInLoop(aiResponse, tab.url)) {
+          this.status = 'error';
+          const loopMsg = `Loop detected: repeated '${aiResponse.action}' on [TAG_${aiResponse.target_tag || 'page'}] 3 times with no progress.`;
+          stepRecord.status = 'error';
+          stepRecord.error = loopMsg;
+          this.history.push(stepRecord);
+          this.notify('task_error', { error: loopMsg });
+          break;
+        }
 
         // Robust Multi-Step Premature Finish Protection
         if (aiResponse.action === 'finish') {
@@ -388,6 +447,8 @@ export class AgentEngine {
               stepRecord.action = aiResponse.action;
               stepRecord.target_tag = aiResponse.target_tag;
               stepRecord.value = aiResponse.value;
+              const fallbackTagMeta = sanitizedTags.find(t => String(t.tag) === String(aiResponse.target_tag || '').replace(/^TAG_/i, '').trim());
+              stepRecord.redactedValue = privacyFirewall.redactValueForHistory(aiResponse.value, fallbackTagMeta);
               stepRecord.press_enter = aiResponse.press_enter;
               stepRecord.extracted_data = aiResponse.extracted_data;
               stepRecord.user_question = aiResponse.user_question;
@@ -481,7 +542,7 @@ export class AgentEngine {
         performanceMonitor.startTimer(stepId, 'verification');
         const verifyResult = await this.sendTabMessage(this.activeTabId, {
           action: 'VERIFY_EXECUTION',
-          payload: { actionType: aiResponse.action, targetTag: aiResponse.target_tag }
+          payload: { actionType: aiResponse.action, targetTag: aiResponse.target_tag, value: aiResponse.value }
         });
         stepRecord.verification = verifyResult?.verification;
         performanceMonitor.endTimer(stepId, 'verification');
@@ -505,14 +566,18 @@ export class AgentEngine {
         const metrics = performanceMonitor.finalizeStepMetrics(stepId);
         this.notify('step_metrics', { step: this.stepCount, metrics });
 
-        // Pacing delay
-        await new Promise(r => setTimeout(r, this.stepDelayMs));
+        // Pacing delay (abortable)
+        await this.abortableSleep(this.stepDelayMs);
 
       } catch (stepError) {
+        if (stepError?.name === 'AbortError' || this.abortController?.signal?.aborted || this.status === 'idle') {
+          break;
+        }
         console.error(`[PlutoAI Loop Error in Step ${this.stepCount}]`, stepError);
         stepRecord.status = 'error';
         stepRecord.error = stepError.message;
         this.history.push(stepRecord);
+        if (this.currentTask) this.currentTask.steps.push(stepRecord);
         this.notify('step_error', { step: this.stepCount, error: stepError.message });
 
         if (this.history.filter(h => h.status === 'error').length >= 2) {
@@ -520,8 +585,11 @@ export class AgentEngine {
           this.notify('task_error', { error: `Encountered consecutive errors: ${stepError.message}` });
           break;
         }
-        await new Promise(r => setTimeout(r, 1500));
+        await this.abortableSleep(800);
       }
+    }
+    } finally {
+      this._loopActive = false;
     }
   }
 
@@ -639,7 +707,7 @@ export class AgentEngine {
 
     if (action === 'wait') {
       const waitTime = parseInt(value, 10) || 2000;
-      await new Promise(r => setTimeout(r, waitTime));
+      await this.abortableSleep(waitTime);
       return { success: true, waitedMs: waitTime };
     }
 
@@ -659,8 +727,15 @@ export class AgentEngine {
       console.warn("[PlutoAI AgentEngine] Content script DOM execution note:", domErr);
     }
 
-    // 2. Hardware-level Chrome DevTools Protocol text injection for rich canvas editors (Google Docs, etc.)
-    if (action === 'type' && value && typeof chrome !== 'undefined' && chrome.debugger) {
+    // 2. Use CDP Input.insertText ONLY for canvas/rich editors (Google Docs) or when DOM typing failed
+    const needsCdpText =
+      action === 'type' &&
+      value &&
+      typeof chrome !== 'undefined' &&
+      chrome.debugger &&
+      (Boolean(domResult?.result?.isGoogleDocs) || tabUrl.includes('docs.google.com') || domResult?.result?.success === false);
+
+    if (needsCdpText) {
       try {
         await this.sendCDPText(this.activeTabId, value, press_enter);
       } catch (cdpErr) {
@@ -713,9 +788,10 @@ export class AgentEngine {
         }
       }
 
-      // Allow time for media player / navigation to mount
-      await new Promise(r => setTimeout(r, 1500));
-      await this.waitForTabComplete(this.activeTabId).catch(() => {});
+      // Allow brief settle for SPA / modal updates without stalling 12s on non-navigating clicks
+      await this.abortableSleep(450);
+      if (this.abortController?.signal?.aborted) return { success: false, aborted: true };
+      await this.waitForTabComplete(this.activeTabId, 1200).catch(() => {});
       await this.ensureContentScriptsInjected(this.activeTabId).catch(() => {});
     }
 
@@ -723,17 +799,13 @@ export class AgentEngine {
   }
 
   async sendCDPText(tabId, text, pressEnter = false) {
-    if (!tabId || typeof chrome === 'undefined' || !chrome.debugger) return;
+    if (!tabId || !devToolsBridge.isCdpAvailable) return;
     try {
-      await chrome.debugger.attach({ tabId }, "1.3");
-    } catch (e) {}
-    try {
-      // Send text to active focused element via CDP compositor
       const chunkSize = 400;
       for (let i = 0; i < text.length; i += chunkSize) {
         const chunk = text.slice(i, i + chunkSize);
-        await chrome.debugger.sendCommand({ tabId }, "Input.insertText", { text: chunk });
-        await new Promise(r => setTimeout(r, 30));
+        await devToolsBridge.sendCommand(tabId, "Input.insertText", { text: chunk });
+        await this.abortableSleep(30);
       }
       if (pressEnter) {
         await this.sendCDPEnter(tabId);
@@ -744,10 +816,9 @@ export class AgentEngine {
   }
 
   async sendCDPEnter(tabId) {
-    if (!tabId || typeof chrome === 'undefined' || !chrome.debugger) return;
+    if (!tabId || !devToolsBridge.isCdpAvailable) return;
     try {
-      await chrome.debugger.attach({ tabId }, "1.3");
-      await chrome.debugger.sendCommand({ tabId }, "Input.dispatchKeyEvent", {
+      await devToolsBridge.sendCommand(tabId, "Input.dispatchKeyEvent", {
         type: "rawKeyDown",
         windowsVirtualKeyCode: 13,
         nativeVirtualKeyCode: 13,
@@ -757,8 +828,8 @@ export class AgentEngine {
         key: "Enter",
         code: "Enter"
       });
-      await new Promise(r => setTimeout(r, 40));
-      await chrome.debugger.sendCommand({ tabId }, "Input.dispatchKeyEvent", {
+      await this.abortableSleep(40);
+      await devToolsBridge.sendCommand(tabId, "Input.dispatchKeyEvent", {
         type: "keyUp",
         windowsVirtualKeyCode: 13,
         nativeVirtualKeyCode: 13,
@@ -772,10 +843,8 @@ export class AgentEngine {
   }
 
   async detachCDP(tabId) {
-    if (!tabId || typeof chrome === 'undefined' || !chrome.debugger) return;
-    try {
-      await chrome.debugger.detach({ tabId });
-    } catch (e) {}
+    if (!tabId) return;
+    await devToolsBridge.detach(tabId);
   }
 
   async pauseTask() {
@@ -800,7 +869,6 @@ export class AgentEngine {
         await this.sendTabMessage(this.activeTabId, { action: 'CLEANUP_OVERLAYS' });
       } catch (e) {}
       await this.detachCDP(this.activeTabId);
-      await devToolsBridge.detach(this.activeTabId);
     }
     this.notify('task_stopped', { reason });
   }
@@ -884,19 +952,43 @@ export class AgentEngine {
 
   async waitForTabComplete(tabId, timeoutMs = 12000) {
     return new Promise((resolve) => {
+      const signal = this.abortController?.signal;
+      const cleanup = () => {
+        clearTimeout(timeout);
+        if (signal) signal.removeEventListener('abort', onAbort);
+        if (typeof chrome !== 'undefined' && chrome.tabs?.onUpdated) {
+          chrome.tabs.onUpdated.removeListener(listener);
+        }
+      };
+
+      const onAbort = () => {
+        cleanup();
+        resolve();
+      };
+
       const timeout = setTimeout(() => {
-        chrome.tabs.onUpdated.removeListener(listener);
+        cleanup();
         resolve();
       }, timeoutMs);
 
       function listener(id, changeInfo) {
         if (id === tabId && changeInfo.status === 'complete') {
-          clearTimeout(timeout);
-          chrome.tabs.onUpdated.removeListener(listener);
+          cleanup();
           resolve();
         }
       }
-      chrome.tabs.onUpdated.addListener(listener);
+
+      if (signal?.aborted) {
+        onAbort();
+        return;
+      }
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
+      if (typeof chrome !== 'undefined' && chrome.tabs?.onUpdated) {
+        chrome.tabs.onUpdated.addListener(listener);
+      } else {
+        cleanup();
+        resolve();
+      }
     });
   }
 }

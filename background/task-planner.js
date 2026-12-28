@@ -574,6 +574,18 @@ export class TaskPlanner {
         if (hasClicked) {
           m.status = 'completed';
         }
+      } else if (m.type === 'perceive' || m.type === 'scan_pii' || m.type === 'focus_editor') {
+        if (history.length >= 1) {
+          m.status = 'completed';
+        }
+      } else if (m.type === 'sanitize_page') {
+        if (history.length >= 1) {
+          m.status = 'completed';
+        }
+      } else if (m.type === 'interact') {
+        if (hasClicked || hasTyped) {
+          m.status = 'completed';
+        }
       } else if (m.type === 'verify_playback') {
         if (currentHref.includes('/watch') && history.some(h => h.action === 'finish')) {
           m.status = 'completed';

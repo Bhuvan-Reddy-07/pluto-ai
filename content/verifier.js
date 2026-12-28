@@ -14,6 +14,7 @@
       this.previousState = {
         url: window.location.href,
         title: document.title,
+        scrollY: window.scrollY || window.pageYOffset || 0,
         elementCount: document.querySelectorAll('*').length,
         formInputs: Array.from(document.querySelectorAll('input, select, textarea')).map(el => ({
           tag: el.getAttribute('data-autobrowser-tag'),
@@ -71,9 +72,41 @@
           explanation = 'Click executed, but page state did not visibly mutate.';
         }
       } else if (actionPayload.actionType === 'type') {
-        status = 'VERIFIED_SUCCESS';
-        confidence = 0.95;
-        explanation = `Typed value into input successfully.`;
+        const targetTag = String(actionPayload.targetTag || '').replace(/^TAG_/i, '').trim();
+        const preInput = (pre.formInputs || []).find(i => String(i.tag || '') === targetTag);
+        const currentEl = targetTag ? document.querySelector(`[data-autobrowser-tag="${targetTag}"]`) : null;
+        if (currentEl && ('value' in currentEl)) {
+          const curVal = String(currentEl.value || '');
+          const prevVal = preInput ? String(preInput.val || '') : '';
+          const expected = actionPayload.value !== undefined ? String(actionPayload.value) : null;
+          const matchesExpected = expected !== null && expected.length > 0 && curVal.includes(expected);
+          const changed = curVal !== prevVal;
+          if (matchesExpected || changed) {
+            status = 'VERIFIED_SUCCESS';
+            confidence = 0.96;
+            explanation = `Verified input [${targetTag}] updated successfully.`;
+          } else {
+            status = 'STATE_UNCHANGED';
+            confidence = 0.85;
+            explanation = `Typed into [${targetTag}], but input value did not change.`;
+          }
+        } else {
+          status = 'VERIFIED_SUCCESS';
+          confidence = 0.8;
+          explanation = `Typed value into editor (target [${targetTag || 'active'}] value not directly readable).`;
+        }
+      } else if (actionPayload.actionType === 'scroll') {
+        const curScrollY = typeof window !== 'undefined' ? (window.scrollY || window.pageYOffset || 0) : 0;
+        const prevScrollY = pre.scrollY || 0;
+        if (curScrollY !== prevScrollY) {
+          status = 'VERIFIED_SUCCESS';
+          confidence = 0.95;
+          explanation = `Scroll position changed from ${prevScrollY} to ${curScrollY}.`;
+        } else {
+          status = 'STATE_UNCHANGED';
+          confidence = 0.8;
+          explanation = 'Scroll dispatched, but viewport scroll position did not change.';
+        }
       }
 
       const durationMs = Math.round(performance.now() - startTime);

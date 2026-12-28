@@ -1,0 +1,224 @@
+/**
+ * Goal 4 Integration Tests: Agent Loop, Double-Typing, Navigation, Abort, Loop Breaker, Verifier & Milestones
+ * Layers: Unit, Integration (mocked chrome.*), Fault-Injection
+ */
+
+import fs from 'fs';
+import path from 'path';
+import vm from 'vm';
+import { fileURLToPath } from 'url';
+import { createChromeMock } from './helpers/chrome-mock.js';
+import { TaskPlanner } from '../background/task-planner.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const root = path.resolve(__dirname, '..');
+
+let passed = 0;
+let failed = 0;
+
+function assert(cond, name) {
+  if (cond) {
+    console.log(`  ✅ [PASS] ${name}`);
+    passed++;
+  } else {
+    console.error(`  ❌ [FAIL] ${name}`);
+    failed++;
+  }
+}
+
+async function run() {
+  console.log('\n=======================================================');
+  console.log('  Goal 4: Agent Loop, Actuation & Verifier Integration');
+  console.log('=======================================================\n');
+
+  const mock = createChromeMock({
+    initialTab: { id: 101, windowId: 1, url: 'https://tab-one.example.com', title: 'Tab One', active: true }
+  }).install();
+  mock.addTab({ id: 202, windowId: 1, url: 'https://www.youtube.com', title: 'YouTube', active: false });
+
+  const origFetch = globalThis.fetch;
+  try {
+    const { AgentEngine } = await import('../background/agent-engine.js');
+
+    // --- 1. startTask uses provided tabId BEFORE generating initialUrl & plan ---
+    mock.setTabMessageHandler(async (tabId, msg) => {
+      if (msg.action === 'RUN_LOCAL_PERCEPTION') {
+        return {
+          perception: {
+            dom: { tags: [{ tag: '1', tagName: 'INPUT', name: 'search_query', placeholder: 'Search' }] },
+            ocr: { blocks: [] },
+            pii: { entities: [], totalDetected: 0, summaryByType: {} }
+          }
+        };
+      }
+      if (msg.action === 'SANITIZE_CONTEXT') {
+        return { success: true, sanitized: { sanitizedScreenshot: msg.payload.screenshotDataUrl, sanitizedTags: msg.payload.domTags, redactionMode: 'blur' } };
+      }
+      if (msg.action === 'EXECUTE_DOM_ACTION') return { result: { success: true, typedTag: msg.payload.targetTag } };
+      if (msg.action === 'CAPTURE_PRE_STATE') return { preState: {} };
+      if (msg.action === 'VERIFY_EXECUTION') return { verification: { verified: true, status: 'VERIFIED_SUCCESS' } };
+      return { success: true };
+    });
+
+    const engine = new AgentEngine();
+    // Simulate a previous task having cached tab 101
+    engine.activeTabId = 101;
+    let callNum = 0;
+    globalThis.fetch = async () => {
+      callNum++;
+      if (callNum === 1) {
+        return {
+          ok: true, status: 200,
+          async json() {
+            return {
+              candidates: [{ content: { parts: [{ text: JSON.stringify({ thought: 'Type query', action: 'type', target_tag: '1', value: 'cats', press_enter: false }) }] } }]
+            };
+          }
+        };
+      }
+      return {
+        ok: true, status: 200,
+        async json() {
+          return {
+            candidates: [{ content: { parts: [{ text: JSON.stringify({ thought: 'Done', action: 'finish', final_summary: 'Completed' }) }] } }]
+          };
+        }
+      };
+    };
+
+    mock.resetCalls();
+    const task = await engine.startTask({
+      goal: 'search for cats on youtube',
+      tabId: 202,
+      provider: 'gemini',
+      apiKey: 'fake',
+      model: 'gemini-2.5-flash',
+      stepDelay: 10
+    });
+    assert(task.url === 'https://www.youtube.com', `startTask reads URL from provided tabId 202 (got: ${task.url})`);
+    await new Promise(r => setTimeout(r, 450));
+    await engine.stopTask('test complete');
+
+    // --- 2. Standard <input> type does NOT double-type via CDP Input.insertText ---
+    const cdpInsertCalls = mock.calls.debuggerSendCommand.filter(c => c.method === 'Input.insertText');
+    const domTypeCalls = mock.calls.tabsSendMessage.filter(c => c.message?.action === 'EXECUTE_DOM_ACTION' && c.message?.payload?.actionType === 'type');
+    assert(domTypeCalls.length === 1, `DOM type called once for standard input (got: ${domTypeCalls.length})`);
+    assert(cdpInsertCalls.length === 0, `CDP Input.insertText NOT called redundantly when DOM type succeeds (got: ${cdpInsertCalls.length})`);
+
+    // --- 3. AbortController cancels in-flight LLM call cleanly ---
+    mock.resetCalls();
+    let seenAbortSignal = null;
+    globalThis.fetch = async (url, opts) => {
+      seenAbortSignal = opts.signal;
+      return new Promise((_, reject) => {
+        if (opts.signal?.aborted) reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+        opts.signal?.addEventListener('abort', () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })));
+      });
+    };
+    const engineAbort = new AgentEngine();
+    const abortEvents = [];
+    engineAbort.subscribe(({ event }) => abortEvents.push(event));
+    await engineAbort.startTask({
+      goal: 'Do something slow',
+      tabId: 202,
+      provider: 'gemini',
+      apiKey: 'fake',
+      model: 'gemini-2.5-flash',
+      stepDelay: 10
+    });
+    await new Promise(r => setTimeout(r, 250));
+    await engineAbort.stopTask('User clicked stop');
+    await new Promise(r => setTimeout(r, 150));
+
+    assert(Boolean(seenAbortSignal) && seenAbortSignal.aborted === true, 'stopTask aborts in-flight fetch AbortSignal');
+    assert(!abortEvents.includes('task_error'), 'Aborted task does NOT emit spurious task_error');
+    assert(engineAbort.getState().status === 'idle', 'Aborted task ends in idle state');
+
+    // --- 4. Repeated identical action loop breaker stops infinite loop ---
+    mock.resetCalls();
+    const loopEvents = [];
+    globalThis.fetch = async () => ({
+      ok: true, status: 200,
+      async json() {
+        return {
+          candidates: [{ content: { parts: [{ text: JSON.stringify({ thought: 'Try clicking 1 again', action: 'click', target_tag: '1' }) }] } }]
+        };
+      }
+    });
+    const engineLoop = new AgentEngine();
+    engineLoop.subscribe(({ event, payload }) => loopEvents.push({ event, payload }));
+    await engineLoop.startTask({
+      goal: 'Click stuck button',
+      tabId: 101,
+      provider: 'gemini',
+      apiKey: 'fake',
+      model: 'gemini-2.5-flash',
+      maxSteps: 15,
+      stepDelay: 5
+    });
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline && engineLoop.getState().status === 'running') {
+      await new Promise(r => setTimeout(r, 100));
+    }
+    const loopErr = loopEvents.find(e => e.event === 'task_error');
+    assert(
+      Boolean(loopErr) && engineLoop.stepCount === 3,
+      `Loop breaker stopped stuck agent at step 3 before maxSteps=15 (stopped at step ${engineLoop.stepCount})`
+    );
+
+    // --- 5. TaskPlanner advances 'perceive' & 'interact' milestones cleanly (no catch-22) ---
+    const genericPlan = TaskPlanner.decomposeGoal('do a custom workflow on portal', 'https://portal.example.com');
+    const prog1 = TaskPlanner.updateMilestoneProgress(genericPlan, 'https://portal.example.com', [
+      { step: 1, action: 'click', target_tag: '1', status: 'ok' }
+    ]);
+    const perceiveM = prog1.plan.find(m => m.type === 'perceive');
+    const interactM = prog1.plan.find(m => m.type === 'interact');
+    assert(perceiveM?.status === 'completed', `TaskPlanner marks 'perceive' completed after step execution (got: ${perceiveM?.status})`);
+    assert(interactM?.status === 'completed', `TaskPlanner marks 'interact' completed after click/type (got: ${interactM?.status})`);
+
+    // --- 6. Verifier checks real input value on type action ---
+    const verifierCode = fs.readFileSync(path.join(root, 'content/verifier.js'), 'utf8');
+    let inputEl = { getAttribute: () => '1', value: '', checked: false };
+    const vSandbox = {
+      window: { location: { href: 'https://example.com' }, scrollY: 0, pageYOffset: 0, __PLUTO__: {} },
+      document: {
+        title: 'Test',
+        body: { innerText: 'hello' },
+        querySelectorAll: (sel) => {
+          if (sel === 'input, select, textarea') return [inputEl];
+          if (sel === '*') return [inputEl];
+          return [];
+        },
+        querySelector: (sel) => (sel.includes('"1"') ? inputEl : null)
+      },
+      performance: { now: () => 0 },
+      Date
+    };
+    vSandbox.window.window = vSandbox.window;
+    vm.runInNewContext(verifierCode, vSandbox);
+
+    // Pre-state: input empty
+    vSandbox.window.__AutoBrowserVerifier.capturePreActionState();
+    // Simulate silent failure (input value STILL empty after type!)
+    const failVerify = await vSandbox.window.__AutoBrowserVerifier.verifyExecution({ actionType: 'type', targetTag: '1', value: 'hello world' });
+    assert(failVerify.verified === false, `Verifier detects silent type failure when input stays empty (got: ${failVerify.status})`);
+
+    // Simulate real success (input value updated!)
+    inputEl.value = 'hello world';
+    const passVerify = await vSandbox.window.__AutoBrowserVerifier.verifyExecution({ actionType: 'type', targetTag: '1', value: 'hello world' });
+    assert(passVerify.verified === true, `Verifier confirms type success when input value changed (got: ${passVerify.status})`);
+
+  } finally {
+    globalThis.fetch = origFetch;
+    mock.uninstall();
+  }
+
+  console.log(`\nGoal 4 Summary: ${passed} passed, ${failed} failed.`);
+  if (failed > 0) process.exit(1);
+}
+
+run().catch(err => {
+  console.error(err);
+  process.exit(1);
+});

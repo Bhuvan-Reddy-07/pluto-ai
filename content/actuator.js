@@ -122,18 +122,8 @@
         } catch (e) {}
       }
 
-      // If element is a link or inside a link, ensure navigation occurs
+      // Return link targetUrl so background AgentEngine owns tab navigation (avoids double-navigation races)
       const linkEl = el.tagName === 'A' ? el : el.closest('a');
-      if (linkEl && linkEl.href && !linkEl.href.startsWith('javascript:')) {
-        setTimeout(() => {
-          if (linkEl.target === '_blank') {
-            window.open(linkEl.href, '_blank');
-          } else {
-            window.location.href = linkEl.href;
-          }
-        }, 120);
-      }
-
       return { success: true, clickedTag: tag, text: cleanLabel, targetUrl: linkEl?.href || null };
     },
 
