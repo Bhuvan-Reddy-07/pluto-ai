@@ -328,6 +328,41 @@ async function run() {
     assert(!chromeEvents.includes('task_error'), 'No chrome:// security error when goal starts with open youtube');
     await engineChrome.stopTask('test done');
 
+    // --- 9. Gmail compose goal plans real milestones & does NOT finish after clicking Compose ---
+    const gmailPlan = TaskPlanner.decomposeGoal(
+      'open gmail and mail to bhuvan context pluto is working',
+      'chrome://extensions/'
+    );
+    assert(gmailPlan[0]?.type === 'navigate' && gmailPlan[0]?.targetUrl === 'https://mail.google.com', 'Gmail goal plans navigate to https://mail.google.com');
+    assert(gmailPlan.some(m => m.type === 'gmail_compose'), 'Gmail goal includes gmail_compose milestone');
+    assert(gmailPlan.some(m => m.type === 'gmail_recipient' && m.recipientHint === 'bhuvan'), 'Gmail goal includes gmail_recipient milestone with "bhuvan"');
+    assert(gmailPlan.some(m => m.type === 'gmail_body'), 'Gmail goal includes gmail_body milestone');
+
+    const gmailAfterCompose = TaskPlanner.updateMilestoneProgress(
+      gmailPlan,
+      'https://mail.google.com/mail/u/0/#inbox?compose=new',
+      [
+        { step: 1, action: 'navigate', value: 'https://mail.google.com', url: 'chrome://extensions/' },
+        { step: 2, action: 'click', target_tag: '16', targetLabel: 'Compose', url: 'https://mail.google.com/mail/u/0/#inbox' }
+      ]
+    );
+    assert(gmailAfterCompose.plan.find(m => m.type === 'gmail_compose')?.status === 'completed', 'gmail_compose completes once Compose is open');
+    assert(gmailAfterCompose.plan.find(m => m.type === 'gmail_recipient')?.status !== 'completed', 'gmail_recipient stays incomplete after only clicking Compose');
+    assert(gmailAfterCompose.plan.find(m => m.type === 'gmail_body')?.status !== 'completed', 'gmail_body stays incomplete until message body is typed');
+
+    const gmailAfterFill = TaskPlanner.updateMilestoneProgress(
+      gmailAfterCompose.plan,
+      'https://mail.google.com/mail/u/0/#inbox?compose=new',
+      [
+        { step: 1, action: 'navigate', value: 'https://mail.google.com', url: 'chrome://extensions/' },
+        { step: 2, action: 'click', target_tag: '16', targetLabel: 'Compose', url: 'https://mail.google.com/mail/u/0/#inbox' },
+        { step: 3, action: 'type', target_tag: '42', targetLabel: 'To recipients', value: 'bhuvan', url: 'https://mail.google.com/mail/u/0/#inbox?compose=new' },
+        { step: 4, action: 'type', target_tag: '45', targetLabel: 'Message Body', value: 'pluto is working', url: 'https://mail.google.com/mail/u/0/#inbox?compose=new' }
+      ]
+    );
+    assert(gmailAfterFill.plan.find(m => m.type === 'gmail_recipient')?.status === 'completed', 'gmail_recipient completes after typing "bhuvan"');
+    assert(gmailAfterFill.plan.find(m => m.type === 'gmail_body')?.status === 'completed', 'gmail_body completes after typing message body');
+
     // --- 8. Non-navigation goal on chrome://extensions fails immediately on Step 1 (no pointless retry) ---
     mock.addTab({ id: 304, windowId: 1, url: 'chrome://extensions/', title: 'Extensions', active: true });
     const engineRestricted = new AgentEngine();

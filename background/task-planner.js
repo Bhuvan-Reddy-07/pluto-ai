@@ -150,6 +150,75 @@ export class TaskPlanner {
     }
 
     // =========================================================================
+    // PLAN TYPE A2: Gmail Compose & Send Flow
+    // =========================================================================
+    if (platformInfo.platform === 'gmail' || goalLower.includes('gmail')) {
+      const isAlreadyOnGmail = currentHref.includes('mail.google.com');
+      const isComposeOpen = currentHref.includes('compose=');
+
+      milestones.push({
+        id: milestoneId++,
+        title: "Navigate to Gmail",
+        description: "Open Gmail inbox at https://mail.google.com",
+        type: "navigate",
+        targetUrl: "https://mail.google.com",
+        status: isAlreadyOnGmail ? "completed" : "pending",
+        expectedUrl: "mail.google.com"
+      });
+
+      const wantsMail = /\b(mail|email|send|compose|write|message|reply)\b/i.test(rawGoal);
+      if (wantsMail) {
+        milestones.push({
+          id: milestoneId++,
+          title: "Open Compose Dialog",
+          description: 'Click the "Compose" button to open a New Message window',
+          type: "gmail_compose",
+          status: isComposeOpen ? "completed" : "pending"
+        });
+
+        const toMatch = rawGoal.match(/\b(?:mail|email|send|message)\s+(?:to\s+)?([a-zA-Z0-9._%+-]+(?:@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})?)/i);
+        const recipientHint = toMatch && !/^(a|an|the|my|new)$/i.test(toMatch[1]) ? toMatch[1] : '';
+
+        milestones.push({
+          id: milestoneId++,
+          title: recipientHint ? `Fill Recipient ("${recipientHint}")` : 'Fill Recipient ("To")',
+          description: recipientHint
+            ? `Click the "To" field, type "${recipientHint}", and press Enter or select the matching contact suggestion`
+            : 'Click the "To" field, type the recipient email or name, and select the matching contact',
+          type: "gmail_recipient",
+          recipientHint,
+          status: "pending"
+        });
+
+        milestones.push({
+          id: milestoneId++,
+          title: "Fill Subject & Message Body",
+          description: "Enter the email Subject (if needed) and type the requested message text into the Compose body",
+          type: "gmail_body",
+          status: "pending"
+        });
+
+        milestones.push({
+          id: milestoneId++,
+          title: "Confirm & Complete Email",
+          description: "Verify To, Subject, and Body are filled before sending or finishing",
+          type: "verify",
+          status: "pending"
+        });
+      } else {
+        milestones.push({
+          id: milestoneId++,
+          title: "Verify Gmail Loaded",
+          description: "Confirm Gmail inbox loaded successfully",
+          type: "verify",
+          status: "pending"
+        });
+      }
+
+      return milestones;
+    }
+
+    // =========================================================================
     // PLAN TYPE B: Google Forms & Quiz Answering Flow
     // =========================================================================
     const isFormQuiz = platformInfo.platform === 'google_forms' || goalLower.includes('quiz') || goalLower.includes('google forms') || goalLower.includes('forms.gle') || goalLower.includes('forms.google.com');
@@ -684,6 +753,36 @@ export class TaskPlanner {
         if (typedComment && submittedComment) {
           m.status = 'completed';
         }
+      } else if (m.type === 'gmail_compose') {
+        const clickedCompose = history.some(h =>
+          h.action === 'click' && /\bcompose\b/i.test(`${h.targetLabel || ''} ${h.thought || ''}`)
+        );
+        if (currentHref.includes('compose=') || clickedCompose) {
+          m.status = 'completed';
+        }
+      } else if (m.type === 'gmail_recipient') {
+        const typedTo = history.some(h => {
+          if (h.action !== 'type') return false;
+          if (h.url && !h.url.toLowerCase().includes('mail.google.com')) return false;
+          const ctx = `${h.targetLabel || ''} ${h.thought || ''}`.toLowerCase();
+          return /\b(to|recipient|recipients|address|email)\b/.test(ctx) ||
+                 (m.recipientHint && String(h.value || '').toLowerCase().includes(m.recipientHint.toLowerCase()));
+        });
+        if (typedTo) {
+          m.status = 'completed';
+        }
+      } else if (m.type === 'gmail_body') {
+        const typedBody = history.some(h => {
+          if (h.action !== 'type') return false;
+          if (h.url && !h.url.toLowerCase().includes('mail.google.com')) return false;
+          const ctx = `${h.targetLabel || ''} ${h.thought || ''}`.toLowerCase();
+          const isOnlyRecipient = /\b(recipient|recipients|to field|"to"|'to')\b/.test(ctx) && !/\b(body|message|subject|content|context)\b/.test(ctx);
+          if (isOnlyRecipient) return false;
+          return /\b(body|message|subject|compose|content|text|context)\b/.test(ctx);
+        });
+        if (typedBody) {
+          m.status = 'completed';
+        }
       } else if (m.type === 'interact') {
         if (hasClicked || hasTyped) {
           m.status = 'completed';
@@ -724,7 +823,7 @@ export class TaskPlanner {
 
     const lines = [
       "=== STRUCTURED EXECUTION PLAN & ACTIVE MILESTONES ===",
-      "You MUST follow this roadmap sequentially. Do NOT skip milestones or terminate early."
+      "You MUST follow this roadmap sequentially. Do NOT return \"finish\" while any non-verify milestone is still [ACTIVE 🔄] or [PENDING ⏳]."
     ];
 
     plan.forEach((m, idx) => {

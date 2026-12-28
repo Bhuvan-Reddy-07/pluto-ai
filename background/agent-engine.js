@@ -493,13 +493,13 @@ export class AgentEngine {
           this.planProgress = TaskPlanner.updateMilestoneProgress(this.plan, tab.url, this.history);
           const pendingActionMilestones = (this.plan || []).filter(m =>
             (m.status === 'pending' || m.status === 'in_progress') &&
-            ['navigate', 'search', 'click_result', 'open_video', 'like_video', 'subscribe_channel', 'comment_video', 'fill_field', 'type_content', 'interact'].includes(m.type)
+            ['navigate', 'search', 'click_result', 'open_video', 'like_video', 'subscribe_channel', 'comment_video', 'gmail_compose', 'gmail_recipient', 'gmail_body', 'fill_field', 'type_content', 'interact'].includes(m.type)
           );
 
-          // For cloud LLM multi-action video goals (like/comment/subscribe), reject hallucinated finish
+          // For cloud LLM multi-action workflows (YouTube/Gmail), reject hallucinated finish
           // and nudge the model up to 2 times to execute the next real missing milestone.
           const hasDynamicMissing = pendingActionMilestones.some(m =>
-            ['like_video', 'subscribe_channel', 'comment_video', 'open_video'].includes(m.type)
+            ['like_video', 'subscribe_channel', 'comment_video', 'open_video', 'gmail_compose', 'gmail_recipient', 'gmail_body'].includes(m.type)
           );
           const finishRejections = this.history.filter(h => h.status === 'finish_rejected').length;
 
