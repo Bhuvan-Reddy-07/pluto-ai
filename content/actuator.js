@@ -147,10 +147,11 @@
         return await this.typeIntoGoogleDocs(text, tag, pressEnter);
       }
 
-      // For Google Colab (Monaco editor), focus the cell cleanly and let background CDP Input.insertText
-      // type line-by-line with real Enter keys so Python newlines/indentation stay intact (no double-typing)
+      // For Google Colab (Monaco editor), focus the cell cleanly and paste exact multi-line text
+      // via ClipboardEvent so Monaco does NOT add compounding auto-indent staircases.
       const isColab = window.location.hostname === 'colab.research.google.com';
       if (isColab) {
+        const normalizedText = String(text || '').replace(/\\r\\n|\\n/g, '\n').replace(/\\t/g, '    ');
         let cellEl = tag ? window.__AutoBrowserDOM.getElementByTag(tag) : null;
         if (!cellEl) {
           cellEl = document.querySelector('.monaco-editor .view-lines, .monaco-editor textarea, .editor-container, .cell.focused .inputarea, [contenteditable="true"]');
@@ -168,7 +169,28 @@
             if (typeof cellEl.focus === 'function') cellEl.focus();
           } catch (e) {}
         }
-        return { success: true, typedTag: tag, valueLength: text.length, isColabMonaco: true };
+
+        // Wait a tick for Monaco's hidden textarea (.inputarea) to take focus
+        await new Promise(r => setTimeout(r, 80));
+        let pastedCleanly = false;
+        try {
+          const pasteTarget = document.activeElement && document.activeElement !== document.body
+            ? document.activeElement
+            : (cellEl?.querySelector?.('textarea.inputarea') || document.querySelector('.monaco-editor textarea.inputarea'));
+          if (pasteTarget && typeof ClipboardEvent === 'function' && typeof DataTransfer === 'function') {
+            const dt = new DataTransfer();
+            dt.setData('text/plain', normalizedText);
+            const ev = new ClipboardEvent('paste', {
+              clipboardData: dt,
+              bubbles: true,
+              cancelable: true
+            });
+            pasteTarget.dispatchEvent(ev);
+            pastedCleanly = Boolean(ev.defaultPrevented);
+          }
+        } catch (e) {}
+
+        return { success: true, typedTag: tag, valueLength: normalizedText.length, isColabMonaco: true, pastedCleanly };
       }
 
       let el = null;

@@ -869,11 +869,13 @@ export class AgentEngine {
       console.warn("[PlutoAI AgentEngine] Content script DOM execution note:", domErr);
     }
 
-    // 2. Use CDP Input.insertText for canvas/Monaco/rich editors (Google Docs, Google Colab) or when DOM typing failed
+    // 2. Use CDP Input.insertText for canvas/Monaco/rich editors (skip if Colab synthetic paste already succeeded!)
     const isRichCodeEditor = tabUrl.includes('docs.google.com') || tabUrl.includes('colab.research.google.com');
+    const colabPasteSucceeded = Boolean(domResult?.result?.pastedCleanly);
     const needsCdpText =
       action === 'type' &&
       value &&
+      !colabPasteSucceeded &&
       typeof chrome !== 'undefined' &&
       chrome.debugger &&
       (Boolean(domResult?.result?.isGoogleDocs) || isRichCodeEditor || domResult?.result?.success === false);
