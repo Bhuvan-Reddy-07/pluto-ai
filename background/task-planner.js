@@ -557,6 +557,8 @@ export class TaskPlanner {
     // =========================================================================
     if (platformInfo.platform === 'google_colab') {
       const isOnColab = currentHref.includes('colab.research.google.com');
+      const isNotebookOpen = isOnColab && (/\/drive\/|#fileid=|#create=true/i.test(currentHref));
+      const wantsTextCell = /\b(text|explain|explanation|markdown|description|notes?)\b/i.test(rawGoal);
 
       milestones.push({
         id: milestoneId++,
@@ -572,22 +574,32 @@ export class TaskPlanner {
         id: milestoneId++,
         title: "Create New Notebook",
         description: 'Click "+ New notebook" or open the Colab notebook editor',
-        type: "interact",
-        status: "pending"
+        type: "colab_create_notebook",
+        status: isNotebookOpen ? "completed" : "pending"
       });
 
       milestones.push({
         id: milestoneId++,
-        title: "Add Requested Code & Text Cells",
-        description: `Complete the notebook request: "${rawGoal}"`,
-        type: "interact",
+        title: "Write Code Cell",
+        description: "Click inside the code cell editor and type the requested Python code (preserving newlines and indentation)",
+        type: "colab_code_cell",
         status: "pending"
       });
+
+      if (wantsTextCell) {
+        milestones.push({
+          id: milestoneId++,
+          title: "Add & Fill Text Explanation Cell",
+          description: 'Click "+ Text" in the toolbar, then type a clear explanation in the new text/markdown cell',
+          type: "colab_text_cell",
+          status: "pending"
+        });
+      }
 
       milestones.push({
         id: milestoneId++,
         title: "Verify Notebook Content",
-        description: "Confirm requested code/text cells are populated before finishing",
+        description: "Confirm code cell (and text cell if requested) contain real content before finishing",
         type: "verify",
         status: "pending"
       });
@@ -824,6 +836,33 @@ export class TaskPlanner {
         }
       } else if (m.type === 'submit_and_verify') {
         if (hasClicked) {
+          m.status = 'completed';
+        }
+      } else if (m.type === 'colab_create_notebook') {
+        const clickedNew = history.some(h =>
+          h.action === 'click' && /\bnew\s+notebook\b/i.test(`${h.targetLabel || ''} ${h.thought || ''}`)
+        );
+        if (/colab\.research\.google\.com\/(?:drive\/|#fileid=|#create=true)/i.test(currentHref) || clickedNew) {
+          m.status = 'completed';
+        }
+      } else if (m.type === 'colab_code_cell') {
+        const typedCode = history.some(h =>
+          h.action === 'type' &&
+          (!h.url || h.url.toLowerCase().includes('colab.research.google.com')) &&
+          String(h.value || '').trim().length >= 5
+        );
+        if (typedCode) {
+          m.status = 'completed';
+        }
+      } else if (m.type === 'colab_text_cell') {
+        const textBtnIdx = history.findIndex(h =>
+          h.action === 'click' && /\btext\b/i.test(`${h.targetLabel || ''} ${h.thought || ''}`) &&
+          (!h.url || h.url.toLowerCase().includes('colab.research.google.com'))
+        );
+        const typedAfterTextBtn = textBtnIdx !== -1 && history.slice(textBtnIdx + 1).some(h =>
+          h.action === 'type' && String(h.value || '').trim().length >= 5
+        );
+        if (typedAfterTextBtn) {
           m.status = 'completed';
         }
       } else if (m.type === 'perceive' || m.type === 'scan_pii' || m.type === 'focus_editor') {

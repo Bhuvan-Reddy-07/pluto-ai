@@ -541,6 +541,18 @@ async function run() {
       colabPlan[0]?.type === 'navigate' && colabPlan[0]?.targetUrl === 'https://colab.research.google.com/',
       `Google notebook goal navigates directly to Colab (got: ${colabPlan[0]?.targetUrl})`
     );
+    assert(colabPlan.some(m => m.type === 'colab_create_notebook'), 'Colab plan includes colab_create_notebook');
+    assert(colabPlan.some(m => m.type === 'colab_code_cell'), 'Colab plan includes colab_code_cell');
+    assert(colabPlan.some(m => m.type === 'colab_text_cell'), 'Colab plan includes colab_text_cell when explanation requested');
+
+    const colabAfterNew = TaskPlanner.updateMilestoneProgress(
+      colabPlan,
+      'https://colab.research.google.com/drive/1abc123',
+      [{ step: 1, action: 'click', target_tag: '6', targetLabel: 'New notebook', url: 'https://colab.research.google.com/' }]
+    );
+    assert(colabAfterNew.plan.find(m => m.type === 'colab_create_notebook')?.status === 'completed', 'colab_create_notebook completes once notebook opens');
+    assert(colabAfterNew.plan.find(m => m.type === 'colab_code_cell')?.status !== 'completed', 'colab_code_cell stays incomplete until code is typed');
+    assert(colabAfterNew.plan.find(m => m.type === 'colab_text_cell')?.status !== 'completed', 'colab_text_cell stays incomplete until + Text is clicked and filled');
     const drivePlan = TaskPlanner.decomposeGoal('open google drive and open my folder', 'chrome://extensions/');
     assert(
       !drivePlan.some(m => m.type === 'search' && m.expectedUrl === 'google.com/search'),

@@ -147,6 +147,30 @@
         return await this.typeIntoGoogleDocs(text, tag, pressEnter);
       }
 
+      // For Google Colab (Monaco editor), focus the cell cleanly and let background CDP Input.insertText
+      // type line-by-line with real Enter keys so Python newlines/indentation stay intact (no double-typing)
+      const isColab = window.location.hostname === 'colab.research.google.com';
+      if (isColab) {
+        let cellEl = tag ? window.__AutoBrowserDOM.getElementByTag(tag) : null;
+        if (!cellEl) {
+          cellEl = document.querySelector('.monaco-editor .view-lines, .monaco-editor textarea, .editor-container, .cell.focused .inputarea, [contenteditable="true"]');
+        }
+        if (cellEl) {
+          try {
+            cellEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            const r = cellEl.getBoundingClientRect();
+            const cx = Math.round(r.left + Math.min(80, Math.max(12, r.width / 3)));
+            const cy = Math.round(r.top + Math.min(24, Math.max(10, r.height / 2)));
+            const opts = { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 0, buttons: 1 };
+            cellEl.dispatchEvent(new MouseEvent('mousedown', opts));
+            cellEl.dispatchEvent(new MouseEvent('mouseup', opts));
+            cellEl.dispatchEvent(new MouseEvent('click', opts));
+            if (typeof cellEl.focus === 'function') cellEl.focus();
+          } catch (e) {}
+        }
+        return { success: true, typedTag: tag, valueLength: text.length, isColabMonaco: true };
+      }
+
       let el = null;
       if (tag) {
         el = window.__AutoBrowserDOM.getElementByTag(tag);

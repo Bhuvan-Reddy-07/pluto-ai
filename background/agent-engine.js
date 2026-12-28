@@ -544,13 +544,13 @@ export class AgentEngine {
           this.planProgress = TaskPlanner.updateMilestoneProgress(this.plan, tab.url, this.history);
           const pendingActionMilestones = (this.plan || []).filter(m =>
             (m.status === 'pending' || m.status === 'in_progress') &&
-            ['navigate', 'search', 'click_result', 'open_video', 'like_video', 'subscribe_channel', 'comment_video', 'gmail_open_thread', 'gmail_reply_open', 'gmail_compose', 'gmail_recipient', 'gmail_cc', 'gmail_body', 'fill_field', 'type_content', 'interact'].includes(m.type)
+            ['navigate', 'search', 'click_result', 'open_video', 'like_video', 'subscribe_channel', 'comment_video', 'gmail_open_thread', 'gmail_reply_open', 'gmail_compose', 'gmail_recipient', 'gmail_cc', 'gmail_body', 'colab_create_notebook', 'colab_code_cell', 'colab_text_cell', 'fill_field', 'type_content', 'interact'].includes(m.type)
           );
 
-          // For cloud LLM multi-action workflows (YouTube/Gmail), reject hallucinated finish
+          // For cloud LLM multi-action workflows (YouTube/Gmail/Colab), reject hallucinated finish
           // and nudge the model up to 2 times to execute the next real missing milestone.
           const hasDynamicMissing = pendingActionMilestones.some(m =>
-            ['like_video', 'subscribe_channel', 'comment_video', 'open_video', 'gmail_open_thread', 'gmail_reply_open', 'gmail_compose', 'gmail_recipient', 'gmail_cc', 'gmail_body'].includes(m.type)
+            ['like_video', 'subscribe_channel', 'comment_video', 'open_video', 'gmail_open_thread', 'gmail_reply_open', 'gmail_compose', 'gmail_recipient', 'gmail_cc', 'gmail_body', 'colab_create_notebook', 'colab_code_cell', 'colab_text_cell'].includes(m.type)
           );
           const finishRejections = this.history.filter(h => h.status === 'finish_rejected').length;
 
@@ -869,17 +869,18 @@ export class AgentEngine {
       console.warn("[PlutoAI AgentEngine] Content script DOM execution note:", domErr);
     }
 
-    // 2. Use CDP Input.insertText ONLY for canvas/rich editors (Google Docs) or when DOM typing failed
+    // 2. Use CDP Input.insertText for canvas/Monaco/rich editors (Google Docs, Google Colab) or when DOM typing failed
+    const isRichCodeEditor = tabUrl.includes('docs.google.com') || tabUrl.includes('colab.research.google.com');
     const needsCdpText =
       action === 'type' &&
       value &&
       typeof chrome !== 'undefined' &&
       chrome.debugger &&
-      (Boolean(domResult?.result?.isGoogleDocs) || tabUrl.includes('docs.google.com') || domResult?.result?.success === false);
+      (Boolean(domResult?.result?.isGoogleDocs) || isRichCodeEditor || domResult?.result?.success === false);
 
     if (needsCdpText) {
       try {
-        await this.sendCDPText(this.activeTabId, value, press_enter);
+        await this.sendCDPText(this.activeTabId, value, press_enter, { preserveNewlines: isRichCodeEditor });
       } catch (cdpErr) {
         console.warn("[PlutoAI AgentEngine] CDP text insertion note:", cdpErr);
       }
@@ -947,14 +948,27 @@ export class AgentEngine {
     return domResult || { success: true };
   }
 
-  async sendCDPText(tabId, text, pressEnter = false) {
+  async sendCDPText(tabId, text, pressEnter = false, options = {}) {
     if (!tabId || !devToolsBridge.isCdpAvailable) return;
     try {
-      const chunkSize = 400;
-      for (let i = 0; i < text.length; i += chunkSize) {
-        const chunk = text.slice(i, i + chunkSize);
-        await devToolsBridge.sendCommand(tabId, "Input.insertText", { text: chunk });
-        await this.abortableSleep(30);
+      if (options.preserveNewlines && text.includes('\n')) {
+        const lines = text.split(/\r?\n/);
+        for (let i = 0; i < lines.length; i++) {
+          if (lines[i].length > 0) {
+            await devToolsBridge.sendCommand(tabId, "Input.insertText", { text: lines[i] });
+          }
+          if (i < lines.length - 1) {
+            await this.sendCDPEnter(tabId);
+          }
+          await this.abortableSleep(20);
+        }
+      } else {
+        const chunkSize = 400;
+        for (let i = 0; i < text.length; i += chunkSize) {
+          const chunk = text.slice(i, i + chunkSize);
+          await devToolsBridge.sendCommand(tabId, "Input.insertText", { text: chunk });
+          await this.abortableSleep(30);
+        }
       }
       if (pressEnter) {
         await this.sendCDPEnter(tabId);
