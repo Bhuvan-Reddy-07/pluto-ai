@@ -13,7 +13,7 @@ import { performanceMonitor } from './performance-monitor.js';
 const DEFAULT_SETTINGS = {
   provider: 'gemini',
   geminiApiKey: '',
-  geminiModel: 'gemini-3.5-flash-lite',
+  geminiModel: 'gemini-2.5-flash',
   openaiApiKey: '',
   openaiModel: 'gpt-4o',
   claudeApiKey: '',
@@ -141,7 +141,7 @@ async function handleMessageAsync(action, payload = {}, sender) {
       let model = '';
       if (provider === 'gemini') {
         apiKey = settings.geminiApiKey || payload.apiKey;
-        model = settings.geminiModel || 'gemini-3.5-flash-lite';
+        model = settings.geminiModel || 'gemini-2.5-flash';
       } else if (provider === 'openai') {
         apiKey = settings.openaiApiKey || payload.apiKey;
         model = settings.openaiModel || 'gpt-4o';
