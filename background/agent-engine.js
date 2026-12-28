@@ -843,24 +843,31 @@ export class AgentEngine {
     }
 
     // 3. Synchronous SPA Search Navigation Pacing & Transitions
+    let parsedHostname = '';
+    try { parsedHostname = new URL(tab?.url || this.currentTask?.url || '').hostname.toLowerCase(); } catch {}
+    const isGoogleSearchHost = parsedHostname === 'www.google.com' || parsedHostname === 'google.com';
+    const isYouTubeHost = parsedHostname === 'www.youtube.com' || parsedHostname === 'youtube.com' || parsedHostname === 'm.youtube.com';
+
     if (action === 'type' && press_enter) {
-      if (tabUrl.includes('youtube.com') && !tabUrl.includes('/results')) {
+      const targetMeta = String(aiAction.targetLabel || '').toLowerCase();
+      const isYouTubeSearchBox = isYouTubeHost && !tabUrl.includes('/results') && !tabUrl.includes('/watch') && (!targetMeta || targetMeta.includes('search'));
+      if (isYouTubeSearchBox) {
         const searchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(value)}`;
         await chrome.tabs.update(this.activeTabId, { url: searchUrl });
         await this.waitForTabComplete(this.activeTabId);
-        await new Promise(r => setTimeout(r, 1800));
+        await this.abortableSleep(1200);
         await this.ensureContentScriptsInjected(this.activeTabId);
         return { success: true, navigatedTo: searchUrl };
-      } else if (tabUrl.includes('google.com') && !tabUrl.includes('/search') && !tabUrl.includes('docs.google.com')) {
+      } else if (isGoogleSearchHost && !tabUrl.includes('/search')) {
         const searchUrl = `https://www.google.com/search?q=${encodeURIComponent(value)}`;
         await chrome.tabs.update(this.activeTabId, { url: searchUrl });
         await this.waitForTabComplete(this.activeTabId);
-        await new Promise(r => setTimeout(r, 1600));
+        await this.abortableSleep(1000);
         await this.ensureContentScriptsInjected(this.activeTabId);
         return { success: true, navigatedTo: searchUrl };
       } else {
-        await new Promise(r => setTimeout(r, 1500));
-        await this.waitForTabComplete(this.activeTabId).catch(() => {});
+        await this.abortableSleep(600);
+        await this.waitForTabComplete(this.activeTabId, 1500).catch(() => {});
         await this.ensureContentScriptsInjected(this.activeTabId).catch(() => {});
       }
     } else if (action === 'click') {

@@ -449,6 +449,8 @@ async function run() {
     assert(!capturedCloudBody.includes(ccEmail), 'Raw CC email NEVER leaves browser in cloud LLM request');
     assert(capturedCloudBody.includes('[REDACTED_EMAIL_1]'), 'Cloud LLM receives [REDACTED_EMAIL_1] token instead of raw email');
     assert(localTypedValue === ccEmail, `Local DOM actuator detokenizes and types exact CC email (got: ${localTypedValue})`);
+    const hijackedToGoogleSearch = mock.calls.tabsUpdate.some(c => String(c.props?.url || '').includes('google.com/search'));
+    assert(!hijackedToGoogleSearch, 'Typing with press_enter on mail.google.com does NOT hijack tab to google.com/search');
     await engineVault.stopTask('test done');
 
     // --- 8. Non-navigation goal on chrome://extensions fails immediately on Step 1 (no pointless retry) ---

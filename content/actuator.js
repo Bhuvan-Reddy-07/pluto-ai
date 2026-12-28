@@ -151,8 +151,8 @@
         }
       }
 
-      // Special high-precision selector for Google search box
-      if (window.location.hostname.includes('google.com') && !window.location.hostname.includes('docs.google.com')) {
+      // Special high-precision selector ONLY for Google Search homepage (never mail.google.com, docs.google.com, etc.)
+      if (window.location.hostname === 'www.google.com' || window.location.hostname === 'google.com') {
         const gInput = document.querySelector('textarea[name="q"], input[name="q"], input[type="search"]');
         if (gInput && (!el || (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA'))) {
           el = gInput;
@@ -251,26 +251,29 @@
         await new Promise(r => setTimeout(r, 180));
         await this.pressKey('Enter', el);
 
-        // Special handling for YouTube to ensure search executes reliably
-        if (window.location.hostname.includes('youtube.com')) {
-          const ytSearchBtn = document.querySelector('#search-icon-legacy, button#search-icon-legacy, yt-icon-button#search-button, button.ytSearchboxComponentSearchButton, button[aria-label="Search"], ytd-searchbox button');
-          if (ytSearchBtn && typeof ytSearchBtn.click === 'function') {
-            try { ytSearchBtn.click(); } catch (e) {}
-          }
-          const searchForm = document.querySelector('form#search-form, yt-searchbox form, ytd-searchbox form');
-          if (searchForm) {
-            try {
-              if (typeof searchForm.requestSubmit === 'function') searchForm.requestSubmit();
-              else searchForm.submit();
-            } catch (e) {}
-          }
-          if (text && !window.location.pathname.includes('/results')) {
-            window.location.href = `https://www.youtube.com/results?search_query=${encodeURIComponent(text)}`;
+        // Special handling for YouTube ONLY on the search input (never when commenting on /watch!)
+        if (window.location.hostname.includes('youtube.com') && !window.location.pathname.includes('/watch')) {
+          const isSearchEl = el.id === 'search' || el.name === 'search_query' || /search/i.test(el.placeholder || el.getAttribute('aria-label') || '');
+          if (isSearchEl) {
+            const ytSearchBtn = document.querySelector('#search-icon-legacy, button#search-icon-legacy, yt-icon-button#search-button, button.ytSearchboxComponentSearchButton, button[aria-label="Search"], ytd-searchbox button');
+            if (ytSearchBtn && typeof ytSearchBtn.click === 'function') {
+              try { ytSearchBtn.click(); } catch (e) {}
+            }
+            const searchForm = document.querySelector('form#search-form, yt-searchbox form, ytd-searchbox form');
+            if (searchForm) {
+              try {
+                if (typeof searchForm.requestSubmit === 'function') searchForm.requestSubmit();
+                else searchForm.submit();
+              } catch (e) {}
+            }
+            if (text && !window.location.pathname.includes('/results')) {
+              window.location.href = `https://www.youtube.com/results?search_query=${encodeURIComponent(text)}`;
+            }
           }
         }
 
-        // Special handling for Google Search to ensure submission
-        if (window.location.hostname.includes('google.com') && !window.location.hostname.includes('docs.google.com')) {
+        // Special handling ONLY for Google Search (never mail.google.com, drive.google.com, docs.google.com, etc.)
+        if (window.location.hostname === 'www.google.com' || window.location.hostname === 'google.com') {
           const form = el.form || document.querySelector('form[action*="search"], form');
           if (form) {
             try {
