@@ -541,6 +541,47 @@ export class AgentEngine {
 
         // Robust Multi-Step Premature Finish Protection
         if (aiResponse.action === 'finish') {
+          const isColabRepairAndRun = /colab\.research\.google\.com/i.test(tab.url || '') &&
+            /\b(error|fix|correct|repair|run|execute)\b/i.test(this.currentTask?.goal || '');
+          if (isColabRepairAndRun) {
+            const executionCheck = await this.sendTabMessage(this.activeTabId, {
+              action: 'VERIFY_EXECUTION',
+              payload: { actionType: 'check_page_errors' }
+            });
+            const runtimeError = executionCheck?.verification?.runtimeError;
+            const lastColabErrorIndex = this.history.map(h => h.status).lastIndexOf('colab_execution_error');
+            const actionsAfterError = lastColabErrorIndex >= 0 ? this.history.slice(lastColabErrorIndex + 1) : [];
+            const correctedAfterError = actionsAfterError.some(h => h.action === 'type' && String(h.value || '').trim().length >= 5);
+            const ranAfterCorrection = correctedAfterError && actionsAfterError.some(h =>
+              h.action === 'click' && /\b(run|execute)\b/i.test(`${h.targetLabel || ''} ${h.thought || ''}`)
+            );
+            const completionBlock = runtimeError
+              ? `Colab still shows ${runtimeError.slice(0, 300)}.`
+              : lastColabErrorIndex >= 0 && !correctedAfterError
+                ? 'The detected Colab error has not been followed by a code correction.'
+                : lastColabErrorIndex >= 0 && !ranAfterCorrection
+                  ? 'The corrected Colab code has not been run after the edit.'
+                  : null;
+            if (completionBlock) {
+              const priorColabErrors = this.history.filter(h => h.status === 'colab_execution_error').length;
+              const errorMsg = `Completion blocked: ${completionBlock} Inspect the code cell, correct the code, run it again, and verify the output before finishing.`;
+              stepRecord.status = runtimeError ? 'colab_execution_error' : 'finish_rejected';
+              stepRecord.colabRepairGate = true;
+              stepRecord.thought = errorMsg;
+              stepRecord.verification = executionCheck?.verification || null;
+              this.history.push(stepRecord);
+              if (this.currentTask) this.currentTask.steps.push(stepRecord);
+              if (runtimeError && priorColabErrors >= 2) {
+                this.status = 'error';
+                this.notify('task_error', { error: errorMsg });
+                break;
+              }
+              this.notify('step_verified', { step: this.stepCount, verification: executionCheck?.verification || null });
+              await this.abortableSleep(250);
+              continue;
+            }
+          }
+
           this.planProgress = TaskPlanner.updateMilestoneProgress(this.plan, tab.url, this.history);
           const pendingActionMilestones = (this.plan || []).filter(m =>
             (m.status === 'pending' || m.status === 'in_progress') &&

@@ -209,6 +209,15 @@ async function run() {
     const passVerify = await vSandbox.window.__AutoBrowserVerifier.verifyExecution({ actionType: 'type', targetTag: '1', value: 'hello world' });
     assert(passVerify.verified === true, `Verifier confirms type success when input value changed (got: ${passVerify.status})`);
 
+    // Colab completion must be blocked when the notebook still shows a Python runtime error.
+    vSandbox.window.location.href = 'https://colab.research.google.com/drive/test-notebook';
+    vSandbox.document.body.innerText = 'IndentationError: unexpected indent';
+    const colabErrorVerify = await vSandbox.window.__AutoBrowserVerifier.verifyExecution({ actionType: 'check_page_errors' });
+    assert(colabErrorVerify.verified === false && colabErrorVerify.status === 'EXECUTION_ERROR', 'Verifier reports visible Colab Python errors instead of treating page presence as success');
+    vSandbox.document.body.innerText = '7 is prime: True';
+    const colabCleanVerify = await vSandbox.window.__AutoBrowserVerifier.verifyExecution({ actionType: 'check_page_errors' });
+    assert(colabCleanVerify.verified === true && colabCleanVerify.status === 'NO_VISIBLE_EXECUTION_ERROR', 'Verifier allows Colab completion checks when no Python error is visible');
+
     // --- 7. Complex YouTube goal starting on chrome://extensions bootstraps directly to YouTube ---
     mock.resetCalls();
     mock.addTab({ id: 303, windowId: 1, url: 'chrome://extensions/', title: 'Extensions', active: true });

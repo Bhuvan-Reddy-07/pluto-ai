@@ -57,6 +57,24 @@
       let confidence = 0.94;
       let explanation = 'Action executed and verified on DOM.';
 
+      if (actionPayload.actionType === 'check_page_errors') {
+        const isColab = /colab\.research\.google\.com/i.test(currentUrl);
+        const pageText = String(document.body?.innerText || '');
+        const runtimeError = isColab
+          ? pageText.match(/(?:^|\n)\s*((?:Traceback \(most recent call last\):[\s\S]{0,1200}?)|(?:[A-Za-z_][A-Za-z0-9_]*(?:Error|Exception):[^\n]{0,300}))/m)?.[1]
+          : null;
+        return {
+          verified: !runtimeError,
+          status: runtimeError ? 'EXECUTION_ERROR' : 'NO_VISIBLE_EXECUTION_ERROR',
+          confidence: runtimeError ? 0.99 : 0.75,
+          explanation: runtimeError
+            ? `Colab still displays a Python execution error: ${runtimeError.slice(0, 300)}`
+            : 'No visible Python runtime error was found in the Colab page text.',
+          runtimeError: runtimeError || null,
+          durationMs: Math.round(performance.now() - startTime)
+        };
+      }
+
       if (actionPayload.actionType === 'navigate' && delta.urlChanged) {
         status = 'VERIFIED_SUCCESS';
         confidence = 0.99;
