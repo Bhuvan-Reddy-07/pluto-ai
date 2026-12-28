@@ -176,27 +176,55 @@ export class TaskPlanner {
           status: isComposeOpen ? "completed" : "pending"
         });
 
-        // Require explicit "to <person|recipient>" or direct email address; ignore filler like "mail as subject"
-        const stopWords = /^(a|an|the|my|new|as|with|about|subject|body|context|this|that|person|someone|him|her|them|it)$/i;
-        const toPersonMatch = rawGoal.match(/\bto\s+(?:person\s+)?([a-zA-Z0-9._%+-]+(?:@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})?)/i);
-        const directEmailMatch = rawGoal.match(/\b([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\b/);
-        let recipientHint = '';
-        if (toPersonMatch && toPersonMatch[1] && !stopWords.test(toPersonMatch[1])) {
-          recipientHint = toPersonMatch[1];
-        } else if (directEmailMatch && directEmailMatch[1]) {
-          recipientHint = directEmailMatch[1];
+        // Split goal around "cc" so To recipients vs CC recipients are tracked separately
+        const ccSplitMatch = rawGoal.match(/\bcc\b(?:\s+to)?\s+(.+)$/i);
+        const beforeCc = ccSplitMatch ? rawGoal.slice(0, ccSplitMatch.index) : rawGoal;
+        const ccPart = ccSplitMatch ? ccSplitMatch[1] : '';
+
+        const tokenOrEmailRegex = /\[REDACTED_EMAIL_\d+\]|[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
+        const toEmails = Array.from(new Set(beforeCc.match(tokenOrEmailRegex) || []));
+        const ccEmails = Array.from(new Set(ccPart.match(tokenOrEmailRegex) || []));
+
+        // Require explicit "to <person|recipient>"; ignore filler like "mail as subject"
+        const stopWords = /^(a|an|the|my|new|as|with|about|subject|body|context|this|that|person|someone|him|her|them|it|cc|bcc|and|select|recent|mail|email)$/i;
+        const toPersonMatch = beforeCc.match(/\bto\s+(?:person\s+)?([a-zA-Z][a-zA-Z0-9._-]*)/i);
+        const toNameHint = (toPersonMatch && toPersonMatch[1] && !stopWords.test(toPersonMatch[1]) && !toPersonMatch[1].startsWith('['))
+          ? toPersonMatch[1]
+          : '';
+
+        const requiredTo = [];
+        if (toNameHint) requiredTo.push(toNameHint);
+        for (const em of toEmails) {
+          if (!requiredTo.some(r => r.toLowerCase() === em.toLowerCase())) {
+            requiredTo.push(em);
+          }
         }
+        const recipientHint = requiredTo[0] || '';
 
         milestones.push({
           id: milestoneId++,
-          title: recipientHint ? `Fill Recipient ("${recipientHint}")` : 'Fill Recipient ("To")',
-          description: recipientHint
-            ? `Click the "To" field, type "${recipientHint}", and press Enter or select the matching contact suggestion`
+          title: requiredTo.length > 0 ? `Fill Recipients (${requiredTo.join(', ')})` : 'Fill Recipient ("To")',
+          description: requiredTo.length > 0
+            ? `Enter ALL requested recipients into the "To" field: ${requiredTo.join(', ')} (click autocomplete suggestion for names like "${toNameHint || 'contact'}")`
             : 'Click the "To" field, type the recipient email or name, and select the matching contact',
           type: "gmail_recipient",
           recipientHint,
+          requiredRecipients: requiredTo,
           status: "pending"
         });
+
+        if (ccEmails.length > 0 || ccSplitMatch) {
+          milestones.push({
+            id: milestoneId++,
+            title: ccEmails.length > 0 ? `Add CC (${ccEmails.join(', ')})` : "Add CC Recipient",
+            description: ccEmails.length > 0
+              ? `Click "Cc" in the Compose header and enter: ${ccEmails.join(', ')}`
+              : 'Click "Cc" in the Compose header and enter the requested CC recipient',
+            type: "gmail_cc",
+            requiredCc: ccEmails,
+            status: "pending"
+          });
+        }
 
         milestones.push({
           id: milestoneId++,
@@ -769,14 +797,44 @@ export class TaskPlanner {
           m.status = 'completed';
         }
       } else if (m.type === 'gmail_recipient') {
-        const typedTo = history.some(h => {
+        const toActions = history.filter(h => {
+          if (h.action !== 'type') return false;
+          if (h.url && !h.url.toLowerCase().includes('mail.google.com')) return false;
+          const label = String(h.targetLabel || '').toLowerCase();
+          if (/\b(cc|bcc|subject|body|message body|search mail)\b/.test(label)) return false;
+          return true;
+        });
+        const required = Array.isArray(m.requiredRecipients) && m.requiredRecipients.length > 0
+          ? m.requiredRecipients
+          : (m.recipientHint ? [m.recipientHint] : []);
+
+        if (required.length > 0) {
+          const allEntered = required.every(req =>
+            toActions.some(h => String(h.value || '').toLowerCase().includes(req.toLowerCase()) ||
+                                String(h.thought || '').toLowerCase().includes(req.toLowerCase()))
+          );
+          if (allEntered) {
+            m.status = 'completed';
+          }
+        } else {
+          const typedTo = toActions.some(h => /\b(to|recipient|recipients|address|email)\b/i.test(`${h.targetLabel || ''} ${h.thought || ''}`));
+          if (typedTo) m.status = 'completed';
+        }
+      } else if (m.type === 'gmail_cc') {
+        const ccActions = history.filter(h => {
           if (h.action !== 'type') return false;
           if (h.url && !h.url.toLowerCase().includes('mail.google.com')) return false;
           const ctx = `${h.targetLabel || ''} ${h.thought || ''}`.toLowerCase();
-          return /\b(to|recipient|recipients|address|email)\b/.test(ctx) ||
-                 (m.recipientHint && String(h.value || '').toLowerCase().includes(m.recipientHint.toLowerCase()));
+          return /\bcc\b/.test(ctx);
         });
-        if (typedTo) {
+        const requiredCc = Array.isArray(m.requiredCc) ? m.requiredCc : [];
+        if (requiredCc.length > 0) {
+          const allCcEntered = requiredCc.every(req =>
+            ccActions.some(h => String(h.value || '').toLowerCase().includes(req.toLowerCase())) ||
+            history.some(h => h.action === 'type' && String(h.value || '').toLowerCase().includes(req.toLowerCase()) && !/\b(to recipients|subject|message body)\b/i.test(String(h.targetLabel || '')))
+          );
+          if (allCcEntered) m.status = 'completed';
+        } else if (ccActions.length > 0) {
           m.status = 'completed';
         }
       } else if (m.type === 'gmail_body') {

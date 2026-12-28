@@ -43,7 +43,7 @@ CRITICAL MULTI-STEP EXECUTION RULES:
 9. To comment on YouTube: (a) scroll down if needed so "Add a comment..." is visible, (b) click the "Add a comment..." box, (c) type the exact comment text, (d) click the "Comment" submit button.
 10. Output "target_tag" as the bare number string (e.g. "4", NOT "TAG_4").
 11. If the user's goal contains a privacy token such as [REDACTED_EMAIL_1], [REDACTED_PHONE_1], or [REDACTED_CARD_1], pass that EXACT token string in "value" when typing it into the corresponding field—it is restored locally on-device without leaking to the cloud.
-12. EMAIL & MESSAGE DRAFTING: When composing an email/message from brief user notes (e.g. "subject completed and context pluto working is getting enhanced"), draft a clean, polite, properly formatted email with a greeting (e.g. "Hi Bhuvan,"), clear well-punctuated body sentence(s), and a concise sign-off (e.g. "Best regards,"). Never paste raw shorthand run-on text or repeat the same phrase twice.
+12. EMAIL & MESSAGE DRAFTING: Always transform brief user shorthand notes into a properly drafted, polite, professional email with a greeting, clear well-punctuated sentence(s), and a short sign-off (use \\n\\n line breaks). Example: shorthand "subject completed and context feature working is getting enhanced" -> Subject: "Completed", Body: "Hi,\\n\\nI wanted to share a quick update that this task is completed, and the feature is currently being enhanced.\\n\\nBest regards,". Never copy raw shorthand verbatim and never repeat the same phrase twice.
 13. Never output extra text outside the JSON object. Output ONLY valid raw JSON.`;
 
   /**

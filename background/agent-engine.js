@@ -497,18 +497,43 @@ export class AgentEngine {
           break;
         }
 
+        // Guard against clicking Gmail "Send" before ALL To recipients, CC, and Body milestones are complete!
+        if (aiResponse.action === 'click' && tab.url?.toLowerCase().includes('mail.google.com')) {
+          const targetLabelLower = String(stepRecord.targetLabel || '').toLowerCase();
+          const isSendButton = /\bsend\b/.test(targetLabelLower) && !/\b(schedule send|send feedback|unsent)\b/.test(targetLabelLower);
+          if (isSendButton) {
+            this.planProgress = TaskPlanner.updateMilestoneProgress(this.plan, tab.url, this.history);
+            const missingBeforeSend = (this.plan || []).filter(m =>
+              m.status !== 'completed' && ['gmail_recipient', 'gmail_cc', 'gmail_body'].includes(m.type)
+            );
+            const sendBlocks = this.history.filter(h => h.status === 'send_blocked').length;
+            if (missingBeforeSend.length > 0 && sendBlocks < 2) {
+              const missingDesc = missingBeforeSend.map(m => `"${m.title}"`).join(', ');
+              const blockMsg = `Blocked clicking Send: still missing ${missingDesc}. Complete all missing recipients/CC/body fields BEFORE clicking Send.`;
+              console.warn(`[PlutoAI AgentEngine] ${blockMsg}`);
+              stepRecord.status = 'send_blocked';
+              stepRecord.thought = blockMsg;
+              this.history.push(stepRecord);
+              if (this.currentTask) this.currentTask.steps.push(stepRecord);
+              this.notify('plan_updated', { plan: this.plan, planProgress: this.planProgress });
+              await this.abortableSleep(250);
+              continue;
+            }
+          }
+        }
+
         // Robust Multi-Step Premature Finish Protection
         if (aiResponse.action === 'finish') {
           this.planProgress = TaskPlanner.updateMilestoneProgress(this.plan, tab.url, this.history);
           const pendingActionMilestones = (this.plan || []).filter(m =>
             (m.status === 'pending' || m.status === 'in_progress') &&
-            ['navigate', 'search', 'click_result', 'open_video', 'like_video', 'subscribe_channel', 'comment_video', 'gmail_compose', 'gmail_recipient', 'gmail_body', 'fill_field', 'type_content', 'interact'].includes(m.type)
+            ['navigate', 'search', 'click_result', 'open_video', 'like_video', 'subscribe_channel', 'comment_video', 'gmail_compose', 'gmail_recipient', 'gmail_cc', 'gmail_body', 'fill_field', 'type_content', 'interact'].includes(m.type)
           );
 
           // For cloud LLM multi-action workflows (YouTube/Gmail), reject hallucinated finish
           // and nudge the model up to 2 times to execute the next real missing milestone.
           const hasDynamicMissing = pendingActionMilestones.some(m =>
-            ['like_video', 'subscribe_channel', 'comment_video', 'open_video', 'gmail_compose', 'gmail_recipient', 'gmail_body'].includes(m.type)
+            ['like_video', 'subscribe_channel', 'comment_video', 'open_video', 'gmail_compose', 'gmail_recipient', 'gmail_cc', 'gmail_body'].includes(m.type)
           );
           const finishRejections = this.history.filter(h => h.status === 'finish_rejected').length;
 

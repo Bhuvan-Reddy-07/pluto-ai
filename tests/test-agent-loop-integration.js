@@ -453,6 +453,30 @@ async function run() {
     assert(!hijackedToGoogleSearch, 'Typing with press_enter on mail.google.com does NOT hijack tab to google.com/search');
     await engineVault.stopTask('test done');
 
+    // --- 9c. Multi-recipient + CC goal blocks Send until BOTH To recipients AND CC are entered ---
+    const multiEmailGoal = 'open the gmail compose the mail as subject completed and context pluto working is getting enhanced to person bhuvan name mail in the recent select and [REDACTED_EMAIL_1] and cc to [REDACTED_EMAIL_2]';
+    const multiPlan = TaskPlanner.decomposeGoal(multiEmailGoal, 'chrome://extensions/');
+    const toM = multiPlan.find(m => m.type === 'gmail_recipient');
+    const ccM = multiPlan.find(m => m.type === 'gmail_cc');
+    assert(
+      toM?.requiredRecipients?.includes('bhuvan') && toM?.requiredRecipients?.includes('[REDACTED_EMAIL_1]'),
+      `gmail_recipient tracks BOTH bhuvan and [REDACTED_EMAIL_1] (got: ${JSON.stringify(toM?.requiredRecipients)})`
+    );
+    assert(
+      ccM?.requiredCc?.includes('[REDACTED_EMAIL_2]'),
+      `gmail_cc tracks [REDACTED_EMAIL_2] (got: ${JSON.stringify(ccM?.requiredCc)})`
+    );
+    const afterOneTo = TaskPlanner.updateMilestoneProgress(
+      multiPlan,
+      'https://mail.google.com/mail/u/0/#inbox?compose=new',
+      [
+        { step: 1, action: 'click', target_tag: '16', targetLabel: 'Compose', url: 'https://mail.google.com/mail/u/0/#inbox' },
+        { step: 2, action: 'type', target_tag: '8', targetLabel: 'To recipients', value: '[REDACTED_EMAIL_1]', url: 'https://mail.google.com/mail/u/0/#inbox?compose=new' }
+      ]
+    );
+    assert(afterOneTo.plan.find(m => m.type === 'gmail_recipient')?.status !== 'completed', 'gmail_recipient stays incomplete when only 1 of 2 To recipients entered');
+    assert(afterOneTo.plan.find(m => m.type === 'gmail_cc')?.status !== 'completed', 'gmail_cc stays incomplete until CC token entered');
+
     // --- 8. Non-navigation goal on chrome://extensions fails immediately on Step 1 (no pointless retry) ---
     mock.addTab({ id: 304, windowId: 1, url: 'chrome://extensions/', title: 'Extensions', active: true });
     const engineRestricted = new AgentEngine();
