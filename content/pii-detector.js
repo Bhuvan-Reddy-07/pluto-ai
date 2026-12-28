@@ -58,9 +58,9 @@
           confidence: 0.95
         },
         cvv: {
-          regex: /\b\d{3,4}\b/g,
+          regex: /\b(?:cvv|cvc|security\s*code)\s*[:=-]?\s*\d{3,4}\b/gi,
           type: 'CARD_CVV',
-          confidence: 0.90
+          confidence: 0.94
         },
         jwtToken: {
           regex: /\beyJ[A-Za-z0-9-_]+\.eyJ[A-Za-z0-9-_]+\.[A-Za-z0-9-_.]+\b/g,

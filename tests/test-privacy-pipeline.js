@@ -213,6 +213,21 @@ async function run() {
     'detokenizeValue restores exact raw email locally on-device for DOM typing'
   );
 
+  // --- 6. CVV regex must NOT flag ordinary years/counts like 2026 or 3837 ---
+  const piiSandbox = {
+    window: { innerWidth: 1280, innerHeight: 800, scrollX: 0, scrollY: 0, pageXOffset: 0, pageYOffset: 0, __PLUTO__: {} },
+    document: { querySelectorAll: () => [], body: { innerText: '' } },
+    performance: { now: () => 0 },
+    console
+  };
+  piiSandbox.window.window = piiSandbox.window;
+  loadContentScript('content/pii-detector.js', piiSandbox);
+  const cvvRegex = piiSandbox.window.__PLUTO__.piiDetector.patterns.cvv.regex;
+  cvvRegex.lastIndex = 0;
+  assert(!cvvRegex.test('Inbox 3837 emails from 2026 page 141'), 'CVV regex ignores years/inbox counts (2026, 3837, 141)');
+  cvvRegex.lastIndex = 0;
+  assert(cvvRegex.test('CVV: 782'), 'CVV regex still catches explicit "CVV: 782"');
+
   console.log(`\nGoal 1 Summary: ${passed} passed, ${failed} failed.`);
   if (failed > 0) process.exit(1);
 }

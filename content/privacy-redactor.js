@@ -40,11 +40,12 @@
         };
       }
 
-      // 1. Render sanitized screenshot via Canvas 2D
+      // 1. Render sanitized screenshot via Canvas 2D with crisp Set-of-Marks badges drawn ON TOP
       const sanitizedScreenshot = await this.renderRedactedScreenshot(
         originalScreenshotDataUrl,
         piiEntities,
-        mode
+        mode,
+        sanitizedTags
       );
 
       // 2. Build Redaction Protocol Metadata JSON
@@ -123,7 +124,7 @@
     /**
      * Renders redacted screenshot on Canvas 2D
      */
-    renderRedactedScreenshot(screenshotDataUrl, piiEntities, mode = 'blur') {
+    renderRedactedScreenshot(screenshotDataUrl, piiEntities, mode = 'blur', domTags = []) {
       return new Promise((resolve) => {
         if (typeof Image === 'undefined' || typeof document === 'undefined') {
           return resolve(screenshotDataUrl);
@@ -231,6 +232,30 @@
               ctx.fillText(maskText, x + 4, y + (h * 0.65));
               ctx.restore();
             }
+          }
+
+          // Draw crisp Set-of-Marks [tag] badges AFTER redaction so PII masking never hides element IDs from the VLM
+          if (Array.isArray(domTags) && domTags.length > 0) {
+            const fontSize = Math.max(10, Math.round(11 * scaleX));
+            ctx.save();
+            ctx.font = `bold ${fontSize}px monospace`;
+            for (const t of domTags) {
+              if (!t || !t.tag || !t.rect) continue;
+              const bx = Math.max(1, Math.round(t.rect.x * scaleX));
+              const by = Math.max(1, Math.round(t.rect.y * scaleY));
+              if (bx >= img.width - 6 || by >= img.height - 6) continue;
+              const label = String(t.tag);
+              const bw = Math.max(Math.round(16 * scaleX), Math.ceil(ctx.measureText(label).width + 6 * scaleX));
+              const bh = Math.round(14 * scaleY);
+              ctx.fillStyle = 'rgba(239, 68, 68, 0.90)';
+              ctx.fillRect(bx, by, bw, bh);
+              ctx.strokeStyle = '#ffffff';
+              ctx.lineWidth = Math.max(1, scaleX);
+              ctx.strokeRect(bx, by, bw, bh);
+              ctx.fillStyle = '#ffffff';
+              ctx.fillText(label, bx + Math.round(3 * scaleX), by + bh - Math.round(3 * scaleY));
+            }
+            ctx.restore();
           }
 
           try {

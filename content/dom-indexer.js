@@ -45,6 +45,8 @@
         '[role="searchbox"]',
         '[role="combobox"]',
         '[role="textbox"]',
+        'tr.zA',
+        '[role="row"]',
         '[contenteditable="true"]',
         '[contenteditable=""]',
         '.kix-page',
@@ -76,6 +78,7 @@
       const gSearchInput = document.querySelector('textarea[name="q"], input[name="q"]');
       const ytVideoResults = Array.from(document.querySelectorAll('ytd-video-renderer a#video-title, a#video-title, a[href*="/watch?v="]'));
       const isroAuthFields = Array.from(document.querySelectorAll('input[name="officer_id"], input[name="pwd"], input[type="password"], input[name="pan_number"], .btn-mission-auth, button[type="submit"]'));
+      const gmailNavAndRows = Array.from(document.querySelectorAll('[role="navigation"] a[href], [role="navigation"] [role="link"], tr.zA')).slice(0, 40);
 
       let rawElements = Array.from(document.querySelectorAll(selector));
       const priorityElements = [
@@ -85,7 +88,8 @@
         ytSearchInput,
         gSearchInput,
         ...isroAuthFields,
-        ...ytVideoResults
+        ...ytVideoResults,
+        ...gmailNavAndRows
       ].filter(Boolean);
 
       for (let i = priorityElements.length - 1; i >= 0; i--) {
