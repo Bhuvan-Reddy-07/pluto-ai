@@ -88,8 +88,38 @@ CRITICAL MULTI-STEP EXECUTION RULES:
   }
 
   /**
+   * Helper: abort-aware backoff delay for transient API retries (429/500/502/503/504)
+   */
+  static sleepWithSignal(ms, signal) {
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(signal.reason || Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+        return;
+      }
+      const timer = setTimeout(() => {
+        if (signal) signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(signal.reason || Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+      };
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
+  /**
+   * Helper: returns true for transient HTTP errors safe to retry
+   */
+  static isTransientProviderError(err) {
+    if (!err || err.name === 'AbortError') return false;
+    return [429, 500, 502, 503, 504].includes(err.status);
+  }
+
+  /**
    * Dispatches the inference request to the configured provider.
-   * By default, surfaces real provider errors instead of silently falling back to heuristics.
+   * Retries transient 429/5xx errors with short backoff, and surfaces real errors
+   * instead of silently falling back to heuristics.
    */
   static async queryModel({
     provider,
@@ -106,7 +136,8 @@ CRITICAL MULTI-STEP EXECUTION RULES:
     plan,
     planProgress,
     signal,
-    allowHeuristicFallback = false
+    allowHeuristicFallback = false,
+    maxRetries = 2
   }) {
     const { mimeType: imageMimeType, data: cleanBase64 } = this.extractImagePayload(imageBase64);
 
@@ -139,7 +170,7 @@ Respond ONLY with the JSON object.`;
       return this.heuristicSimulator({ goal, step, url, title, tags, history });
     }
 
-    try {
+    const invokeOnce = async () => {
       switch (normalizedProvider) {
         case 'gemini':
           return await this.callGemini({ apiKey, model: model || 'gemini-3.5-flash-lite', promptText, imageBase64: cleanBase64, imageMimeType, signal });
@@ -168,6 +199,25 @@ Respond ONLY with the JSON object.`;
         default:
           throw new Error(`Unsupported AI provider: "${provider}".`);
       }
+    };
+
+    try {
+      let lastErr = null;
+      for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        try {
+          return await invokeOnce();
+        } catch (err) {
+          lastErr = err;
+          if (attempt < maxRetries && this.isTransientProviderError(err)) {
+            const backoffMs = 1200 * (attempt + 1);
+            console.warn(`[PlutoAI Provider] Transient ${err.status} from ${provider}; retrying in ${backoffMs}ms (attempt ${attempt + 1}/${maxRetries})...`);
+            await this.sleepWithSignal(backoffMs, signal);
+            continue;
+          }
+          throw err;
+        }
+      }
+      throw lastErr;
     } catch (apiErr) {
       if (allowHeuristicFallback && apiErr?.name !== 'AbortError') {
         console.warn(`[PlutoAI Provider] Remote ${provider} error: ${apiErr.message}. Falling back to explicit offline heuristic reasoner.`);

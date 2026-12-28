@@ -87,7 +87,7 @@ async function run() {
       'Gemini detects image/jpeg MIME from data URI'
     );
 
-    // --- 3. Cloud API error (401/404/429) throws instead of silently running heuristicSimulator ---
+    // --- 3. Cloud API error (401/404) throws immediately; 429 retries then throws ---
     for (const status of [401, 404, 429]) {
       globalThis.fetch = async () => ({
         ok: false,
@@ -108,7 +108,8 @@ async function run() {
           url: 'https://www.youtube.com',
           title: 'YouTube',
           tags: [{ tag: '1', name: 'search_query', tagName: 'INPUT' }],
-          imageBase64: 'data:image/png;base64,AAAA'
+          imageBase64: 'data:image/png;base64,AAAA',
+          maxRetries: 0
         });
       } catch (err) {
         threw = true;
@@ -116,6 +117,38 @@ async function run() {
       }
       assert(threw && errMsg.includes(String(status)), `Cloud error ${status} surfaces explicitly (no silent heuristic fallback)`);
     }
+
+    // --- 3b. Transient 503 retries and recovers on next attempt ---
+    let retryAttempts = 0;
+    globalThis.fetch = async () => {
+      retryAttempts++;
+      if (retryAttempts === 1) {
+        return { ok: false, status: 503, async text() { return 'UNAVAILABLE'; } };
+      }
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            candidates: [{ content: { parts: [{ text: JSON.stringify({ thought: 'Recovered', action: 'click', target_tag: '2' }) }] } }]
+          };
+        }
+      };
+    };
+    const recovered = await LLMProviderManager.queryModel({
+      provider: 'gemini',
+      apiKey: 'test-key',
+      model: 'gemini-3.5-flash-lite',
+      goal: 'Click compose',
+      step: 1,
+      history: [],
+      url: 'https://mail.google.com',
+      title: 'Gmail',
+      tags: [],
+      imageBase64: 'data:image/png;base64,AAAA',
+      maxRetries: 1
+    });
+    assert(retryAttempts === 2 && recovered.action === 'click', 'Transient 503 retries automatically and succeeds on recovery');
 
     // --- 4. Malformed LLM response throws schema error instead of silent wait ---
     globalThis.fetch = async () => ({
