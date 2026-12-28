@@ -6,6 +6,11 @@
 
 (function () {
   window.__PLUTO__ = window.__PLUTO__ || {};
+  // Prevent duplicate chrome.runtime.onMessage listeners when scripting re-injects content scripts
+  if (window.__PLUTO_CONTENT_INITIALIZED__) {
+    return;
+  }
+  window.__PLUTO_CONTENT_INITIALIZED__ = true;
 
   class ContentExecutor {
     constructor() {

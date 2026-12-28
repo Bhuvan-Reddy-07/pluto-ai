@@ -38,6 +38,7 @@ async function run() {
   console.log('=======================================================\n');
 
   // --- 1. Contract test: content.js SANITIZE_CONTEXT <-> privacy-redactor.js ---
+  let listenerCount = 0;
   let capturedListener = null;
   const sandbox = {
     window: { innerWidth: 1280, innerHeight: 800, scrollX: 0, scrollY: 0, pageXOffset: 0, pageYOffset: 0, __PLUTO__: {} },
@@ -49,7 +50,7 @@ async function run() {
     },
     chrome: {
       runtime: {
-        onMessage: { addListener: (fn) => { capturedListener = fn; } }
+        onMessage: { addListener: (fn) => { listenerCount++; capturedListener = fn; } }
       }
     },
     console,
@@ -61,6 +62,9 @@ async function run() {
   sandbox.window.window = sandbox.window;
   loadContentScript('content/privacy-redactor.js', sandbox);
   loadContentScript('content/content.js', sandbox);
+  // Re-inject content.js a second time (simulates SPA step re-injection)
+  loadContentScript('content/content.js', sandbox);
+  assert(listenerCount === 1, `Re-injecting content.js registers only 1 listener (no duplicate click/type!) (got: ${listenerCount})`);
 
   const sampleTags = [
     { tag: '1', tagName: 'INPUT', type: 'email', name: 'email', value: 'alice.secret@private.org', text: '' },

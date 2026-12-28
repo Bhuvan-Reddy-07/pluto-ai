@@ -564,7 +564,8 @@ export class AgentEngine {
           this.currentTask.steps.push(stepRecord);
           performanceMonitor.finalizeStepMetrics(stepId);
           if (this.activeTabId) {
-            this.sendTabMessage(this.activeTabId, { action: 'SET_SCREEN_GLOW', payload: { active: false } }).catch(() => {});
+            this.sendTabMessage(this.activeTabId, { action: 'CLEANUP_OVERLAYS' }, false).catch(() => {});
+            await this.detachCDP(this.activeTabId);
           }
           this.notify('task_completed', {
             summary: aiResponse.final_summary || aiResponse.thought || 'Task completed with 0 raw PII transmitted!'
@@ -868,7 +869,7 @@ export class AgentEngine {
       } else {
         await this.abortableSleep(600);
         await this.waitForTabComplete(this.activeTabId, 1500).catch(() => {});
-        await this.ensureContentScriptsInjected(this.activeTabId).catch(() => {});
+        await this.ensureContentScriptsInjectedIfNeeded(this.activeTabId).catch(() => {});
       }
     } else if (action === 'click') {
       // If clicking a link or video result, ensure the tab navigates to the target URL
@@ -898,7 +899,7 @@ export class AgentEngine {
       await this.abortableSleep(450);
       if (this.abortController?.signal?.aborted) return { success: false, aborted: true };
       await this.waitForTabComplete(this.activeTabId, 1200).catch(() => {});
-      await this.ensureContentScriptsInjected(this.activeTabId).catch(() => {});
+      await this.ensureContentScriptsInjectedIfNeeded(this.activeTabId).catch(() => {});
     }
 
     return domResult || { success: true };
@@ -1029,6 +1030,19 @@ export class AgentEngine {
         resolve(response);
       });
     });
+  }
+
+  /**
+   * Injects content scripts ONLY if the tab doesn't already respond to a lightweight message.
+   * Avoids stacking duplicate message listeners or orphaned overlays during SPA steps.
+   */
+  async ensureContentScriptsInjectedIfNeeded(tabId) {
+    if (!tabId) return;
+    try {
+      const alive = await this.sendTabMessage(tabId, { action: 'HIDE_TAGS' }, false);
+      if (alive) return;
+    } catch {}
+    await this.ensureContentScriptsInjected(tabId);
   }
 
   async ensureContentScriptsInjected(tabId) {

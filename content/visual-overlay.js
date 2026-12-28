@@ -193,6 +193,11 @@
 
     initCursor() {
       this.ensureStyles();
+      // Remove any orphaned duplicate cursors left by previous injections
+      const allCursors = document.querySelectorAll('#pluto-laser-cursor');
+      allCursors.forEach((node) => {
+        if (node !== this.cursorEl) node.remove();
+      });
       if (!this.cursorEl || !document.body.contains(this.cursorEl)) {
         if (this.cursorEl) this.cursorEl.remove();
 
@@ -306,6 +311,9 @@
      */
     showHUD(message, status = 'active') {
       this.ensureStyles();
+      document.querySelectorAll('#pluto-action-hud').forEach((node) => {
+        if (node !== this.hudEl) node.remove();
+      });
       if (!this.hudEl || !document.body.contains(this.hudEl)) {
         if (this.hudEl) this.hudEl.remove();
         this.hudEl = document.createElement('div');
@@ -370,24 +378,23 @@
     }
 
     cleanupAll() {
-      if (this.cursorEl) {
-        this.cursorEl.style.opacity = '0';
-        setTimeout(() => {
-          if (this.cursorEl) {
-            this.cursorEl.remove();
-            this.cursorEl = null;
-          }
-        }, 300);
+      if (this.hudTimeout) {
+        clearTimeout(this.hudTimeout);
+        this.hudTimeout = null;
       }
-      if (this.hudEl) {
-        this.hudEl.remove();
-        this.hudEl = null;
-      }
+      document.querySelectorAll('#pluto-laser-cursor, #pluto-action-hud, .pluto-click-ripple').forEach((node) => {
+        node.remove();
+      });
+      this.cursorEl = null;
+      this.hudEl = null;
       this.setScreenGlow(false);
       this.removeHighlight();
     }
   }
 
+  if (window.__PLUTO__.visuals) {
+    return;
+  }
   const instance = new VisualOverlay();
   window.__PLUTO__.visuals = instance;
   window.__AutoBrowserVisuals = instance;

@@ -216,13 +216,18 @@
           el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertText', data: text }));
         }
       } else if (el.isContentEditable) {
-        try {
-          el.focus();
-          document.execCommand('insertText', false, text);
-        } catch (e) {
-          el.innerText = text;
+        const existingText = (el.innerText || el.textContent || '').trim();
+        const incomingTrimmed = String(text || '').trim();
+        // Avoid duplicating exact text if the editor already holds it
+        if (!incomingTrimmed || existingText !== incomingTrimmed) {
+          try {
+            el.focus();
+            document.execCommand('insertText', false, text);
+          } catch (e) {
+            el.innerText = text;
+          }
+          el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertText', data: text }));
         }
-        el.dispatchEvent(new Event('input', { bubbles: true, cancelable: true }));
       } else {
         // Rich editor / fallback
         try {
