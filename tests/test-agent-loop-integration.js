@@ -350,6 +350,19 @@ async function run() {
     assert(gmailAfterCompose.plan.find(m => m.type === 'gmail_recipient')?.status !== 'completed', 'gmail_recipient stays incomplete after only clicking Compose');
     assert(gmailAfterCompose.plan.find(m => m.type === 'gmail_body')?.status !== 'completed', 'gmail_body stays incomplete until message body is typed');
 
+    // Typing "bhuvan" into To with thought mentioning "compose" must NOT mark gmail_body DONE!
+    const gmailAfterToOnly = TaskPlanner.updateMilestoneProgress(
+      gmailPlan,
+      'https://mail.google.com/mail/u/0/#inbox?compose=new',
+      [
+        { step: 1, action: 'navigate', value: 'https://mail.google.com', url: 'chrome://extensions/' },
+        { step: 2, action: 'click', target_tag: '16', targetLabel: 'Compose', url: 'https://mail.google.com/mail/u/0/#inbox' },
+        { step: 3, action: 'type', target_tag: '41', targetLabel: 'To recipients', thought: 'Type bhuvan into compose To field', value: 'bhuvan', url: 'https://mail.google.com/mail/u/0/#inbox?compose=new' }
+      ]
+    );
+    assert(gmailAfterToOnly.plan.find(m => m.type === 'gmail_recipient')?.status === 'completed', 'gmail_recipient completes after typing "bhuvan" into To');
+    assert(gmailAfterToOnly.plan.find(m => m.type === 'gmail_body')?.status !== 'completed', 'gmail_body stays incomplete when thought merely says "compose"');
+
     const gmailAfterFill = TaskPlanner.updateMilestoneProgress(
       gmailAfterCompose.plan,
       'https://mail.google.com/mail/u/0/#inbox?compose=new',

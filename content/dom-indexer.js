@@ -61,7 +61,16 @@
         '.clickable'
       ].join(', ');
 
-      // Prioritize high-value interactive targets (Search boxes, Video results, Doc Canvas, Auth fields)
+      // Prioritize high-value interactive targets (Active dialogs/modals, Autocomplete options, Search boxes, Video results, Doc Canvas, Auth fields)
+      const openDialog = Array.from(document.querySelectorAll('[role="dialog"]')).find(d => {
+        const r = d.getBoundingClientRect();
+        const s = window.getComputedStyle(d);
+        return r.width > 120 && r.height > 80 && s.display !== 'none' && s.visibility !== 'hidden';
+      }) || null;
+      const dialogControls = openDialog
+        ? Array.from(openDialog.querySelectorAll('input, textarea, [contenteditable="true"], [role="combobox"], [role="textbox"], [role="button"], button, [aria-label*="To" i], [aria-label*="Cc" i], [aria-label*="Bcc" i], [aria-label*="Subject" i], [aria-label*="Message Body" i], [aria-label*="Send" i]'))
+        : [];
+      const autocompleteOptions = Array.from(document.querySelectorAll('[role="listbox"] [role="option"], [role="option"][aria-selected]'));
       const specialDocCanvas = document.querySelector('.kix-page, .kix-canvas-tile-content, .docs-editor-container, [contenteditable="true"]');
       const ytSearchInput = document.querySelector('ytd-searchbox input#search, input#search, input[name="search_query"]');
       const gSearchInput = document.querySelector('textarea[name="q"], input[name="q"]');
@@ -70,6 +79,8 @@
 
       let rawElements = Array.from(document.querySelectorAll(selector));
       const priorityElements = [
+        ...autocompleteOptions,
+        ...dialogControls,
         specialDocCanvas,
         ytSearchInput,
         gSearchInput,
@@ -121,6 +132,18 @@
           style.pointerEvents === 'none'
         ) {
           continue;
+        }
+
+        // Skip background elements physically occluded behind an open dialog/modal (prevents clicking inbox rows behind Gmail Compose)
+        if (openDialog && !openDialog.contains(el) && !el.closest('[role="listbox"]')) {
+          const cx = Math.min(viewportWidth - 1, Math.max(0, rect.left + rect.width / 2));
+          const cy = Math.min(viewportHeight - 1, Math.max(0, rect.top + rect.height / 2));
+          if (typeof document.elementFromPoint === 'function') {
+            const topEl = document.elementFromPoint(cx, cy);
+            if (topEl && openDialog.contains(topEl)) {
+              continue;
+            }
+          }
         }
 
         const currentTag = String(tagIndex++);
@@ -178,9 +201,11 @@
         tagCatalog.push(tagMeta);
       }
 
+      const dialogTag = openDialog ? 'DIALOG_OPEN' : '';
       return {
         url: window.location.href,
         title: document.title,
+        hasOpenDialog: Boolean(dialogTag),
         scrollPosition: { x: scrollX, y: scrollY },
         viewport: { width: viewportWidth, height: viewportHeight },
         tags: tagCatalog

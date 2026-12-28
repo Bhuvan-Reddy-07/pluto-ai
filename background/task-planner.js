@@ -783,10 +783,11 @@ export class TaskPlanner {
         const typedBody = history.some(h => {
           if (h.action !== 'type') return false;
           if (h.url && !h.url.toLowerCase().includes('mail.google.com')) return false;
-          const ctx = `${h.targetLabel || ''} ${h.thought || ''}`.toLowerCase();
-          const isOnlyRecipient = /\b(recipient|recipients|to field|"to"|'to')\b/.test(ctx) && !/\b(body|message|subject|content|context)\b/.test(ctx);
-          if (isOnlyRecipient) return false;
-          return /\b(body|message|subject|compose|content|text|context)\b/.test(ctx);
+          const label = String(h.targetLabel || '').toLowerCase();
+          if (/\b(to|recipient|recipients|cc|bcc|search mail)\b/.test(label)) return false;
+          // Do NOT match the word "compose" in thought ("into the compose To field") — require body/subject target!
+          return /\b(body|message body|subject)\b/.test(label) ||
+                 /\b(typed|entering|filling)\s+(?:the\s+)?(?:subject|message\s+body|email\s+body)\b/i.test(String(h.thought || ''));
         });
         if (typedBody) {
           m.status = 'completed';

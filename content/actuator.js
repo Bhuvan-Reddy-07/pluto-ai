@@ -199,14 +199,22 @@
         if (typeof el.focus === 'function') el.focus();
       } catch (e) {}
 
-      // Handle standard inputs & textareas
+      // Handle standard inputs & textareas (dispatch realistic input + change events for React/PeopleKit comboboxes)
       if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
-        el.value = '';
+        const isCombobox = el.getAttribute('role') === 'combobox' || el.hasAttribute('peoplekit-id');
+        if (!isCombobox) {
+          el.value = '';
+        }
         this.setNativeValue(el, text);
         el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: text.slice(-1) || 'a' }));
-        el.dispatchEvent(new Event('input', { bubbles: true, cancelable: true }));
+        el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertText', data: text }));
         el.dispatchEvent(new Event('change', { bubbles: true, cancelable: true }));
         el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, cancelable: true, key: text.slice(-1) || 'a' }));
+        if (isCombobox && el.value !== text) {
+          // Force full value sync on Gmail PeopleKit / autocomplete inputs that drop rapid chars
+          el.value = text;
+          el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertText', data: text }));
+        }
       } else if (el.isContentEditable) {
         try {
           el.focus();
