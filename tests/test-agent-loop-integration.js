@@ -209,6 +209,61 @@ async function run() {
     const passVerify = await vSandbox.window.__AutoBrowserVerifier.verifyExecution({ actionType: 'type', targetTag: '1', value: 'hello world' });
     assert(passVerify.verified === true, `Verifier confirms type success when input value changed (got: ${passVerify.status})`);
 
+    // --- 7. Complex YouTube goal starting on chrome://extensions bootstraps directly to YouTube ---
+    mock.resetCalls();
+    mock.addTab({ id: 303, windowId: 1, url: 'chrome://extensions/', title: 'Extensions', active: true });
+    const ytComplexPlan = TaskPlanner.decomposeGoal(
+      'open youtube and fin freecodecamp channel and search for python video like it and comment done',
+      'chrome://extensions/'
+    );
+    assert(ytComplexPlan[0]?.type === 'navigate' && ytComplexPlan[0]?.targetUrl === 'https://www.youtube.com', 'Complex YouTube goal plans navigate to YouTube');
+    assert(ytComplexPlan[1]?.type === 'interact', 'Complex YouTube goal avoids stuffing entire sentence into search query');
+
+    globalThis.fetch = async () => ({
+      ok: true, status: 200,
+      async json() {
+        return {
+          candidates: [{ content: { parts: [{ text: JSON.stringify({ thought: 'Reached YouTube', action: 'finish', final_summary: 'Bootstrapped' }) }] } }]
+        };
+      }
+    });
+    const engineChrome = new AgentEngine();
+    const chromeEvents = [];
+    engineChrome.subscribe(({ event }) => chromeEvents.push(event));
+    await engineChrome.startTask({
+      goal: 'open youtube and fin freecodecamp channel and search for python video like it and comment done',
+      tabId: 303,
+      provider: 'gemini',
+      apiKey: 'fake',
+      model: 'gemini-3.5-flash-lite',
+      stepDelay: 10
+    });
+    await new Promise(r => setTimeout(r, 900));
+    const navToYt = mock.calls.tabsUpdate.find(c => c.tabId === 303 && c.props?.url === 'https://www.youtube.com');
+    assert(Boolean(navToYt), 'Agent navigates directly from chrome://extensions/ to https://www.youtube.com');
+    assert(!chromeEvents.includes('task_error'), 'No chrome:// security error when goal starts with open youtube');
+    await engineChrome.stopTask('test done');
+
+    // --- 8. Non-navigation goal on chrome://extensions fails immediately on Step 1 (no pointless retry) ---
+    mock.addTab({ id: 304, windowId: 1, url: 'chrome://extensions/', title: 'Extensions', active: true });
+    const engineRestricted = new AgentEngine();
+    const restrictedEvents = [];
+    engineRestricted.subscribe(({ event }) => restrictedEvents.push(event));
+    await engineRestricted.startTask({
+      goal: 'click the toggle button on this page',
+      tabId: 304,
+      provider: 'gemini',
+      apiKey: 'fake',
+      model: 'gemini-3.5-flash-lite',
+      stepDelay: 10
+    });
+    await new Promise(r => setTimeout(r, 300));
+    assert(
+      restrictedEvents.includes('task_error') && engineRestricted.stepCount === 1,
+      `Restricted page with no navigate URL fails immediately at Step 1 (got step ${engineRestricted.stepCount})`
+    );
+    await engineRestricted.stopTask('test done');
+
   } finally {
     globalThis.fetch = origFetch;
     mock.uninstall();

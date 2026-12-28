@@ -242,8 +242,48 @@ export class AgentEngine {
           this.currentTask.title = tab.title || '';
         }
 
-        if (tab.url && (tab.url.startsWith('chrome://') || tab.url.startsWith('edge://') || tab.url.startsWith('about:') || tab.url.startsWith('chrome-extension://'))) {
-          throw new Error("Browser security restricts automated script execution on internal chrome:// pages. Please switch to any standard web page (or Google Search / demo) and try again.");
+        const isRestrictedPage = tab.url && (
+          tab.url.startsWith('chrome://') ||
+          tab.url.startsWith('edge://') ||
+          tab.url.startsWith('about:') ||
+          tab.url.startsWith('chrome-extension://')
+        );
+        if (isRestrictedPage) {
+          // If the plan starts with a navigation milestone (e.g. "open youtube"), navigate directly
+          // without needing content scripts or screenshots on the restricted page!
+          const pendingNav = this.plan && this.plan.find(m => m.type === 'navigate' && m.status !== 'completed' && m.targetUrl);
+          if (pendingNav) {
+            const targetUrl = pendingNav.targetUrl;
+            this.notify('step_start', { step: this.stepCount });
+            stepRecord.action = 'navigate';
+            stepRecord.value = targetUrl;
+            stepRecord.redactedValue = targetUrl;
+            stepRecord.url = tab.url;
+            stepRecord.thought = `Leaving restricted page (${tab.url}) and navigating directly to ${targetUrl}.`;
+            this.notify('step_reasoned', {
+              step: this.stepCount,
+              aiResponse: { thought: stepRecord.thought, action: 'navigate', value: targetUrl }
+            });
+            await this.executeAction({ action: 'navigate', value: targetUrl }, tab);
+            pendingNav.status = 'completed';
+            stepRecord.status = 'completed';
+            this.history.push(stepRecord);
+            if (this.currentTask) this.currentTask.steps.push(stepRecord);
+            this.planProgress = TaskPlanner.updateMilestoneProgress(this.plan, targetUrl, this.history);
+            this.notify('plan_updated', { plan: this.plan, planProgress: this.planProgress });
+            await this.abortableSleep(400);
+            continue;
+          }
+
+          // No destination URL to navigate to — fail immediately instead of retrying a browser restriction
+          const restrictedMsg = "Browser security restricts automated script execution on internal chrome:// pages. Please switch to any standard web page (or start your goal with 'open <site>') and try again.";
+          stepRecord.status = 'error';
+          stepRecord.error = restrictedMsg;
+          this.history.push(stepRecord);
+          this.status = 'error';
+          this.notify('step_error', { step: this.stepCount, error: restrictedMsg });
+          this.notify('task_error', { error: restrictedMsg });
+          break;
         }
 
         this.notify('step_start', { step: this.stepCount });

@@ -53,6 +53,28 @@ export class TaskPlanner {
         return milestones;
       }
 
+      // Complex multi-action YouTube workflows (channel, like, comment, subscribe, etc.)
+      // Let the VLM plan and execute actions dynamically instead of stuffing the whole sentence into a search box.
+      if (/\b(channel|like|comment|subscribe|share|playlist|dislike)\b/i.test(rawGoal)) {
+        milestones.push({
+          id: milestoneId++,
+          title: "Execute YouTube Actions",
+          description: `Follow all requested steps on YouTube: "${rawGoal}"`,
+          type: "interact",
+          status: "pending"
+        });
+
+        milestones.push({
+          id: milestoneId++,
+          title: "Verify Requested Actions",
+          description: "Confirm all requested YouTube actions completed before finishing",
+          type: "verify",
+          status: "pending"
+        });
+
+        return milestones;
+      }
+
       milestones.push({
         id: milestoneId++,
         title: `Search for "${query}"`,
